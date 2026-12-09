@@ -1,0 +1,39 @@
+# 2026-12-09(수) [오픈소스 로컬 실행을 docker compose 한 번으로 하려고] SQL Server, API, 화면 구성 추가
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?.env 파일에 MSSQL_SA_PASSWORD를 넣어 주세요}
+    ports:
+      - "127.0.0.1:1433:1433"
+    volumes:
+      - sqldata:/var/opt/mssql
+
+  api:
+    build: ./backend
+    depends_on:
+      - sqlserver
+    restart: on-failure
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__Maps: Server=sqlserver,1433;Database=maps;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True;Encrypt=False
+      Database__MigrateOnStart: "true"
+      Cors__Origins__0: http://localhost:5173
+    ports:
+      - "127.0.0.1:5080:8080"
+
+  web:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: http://localhost:5080
+    depends_on:
+      - api
+    ports:
+      - "127.0.0.1:5173:80"
+
+volumes:
+  sqldata:

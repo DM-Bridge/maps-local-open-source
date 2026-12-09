@@ -1,0 +1,23 @@
+/* 2026-11-30(월) [빙하 균열 배경(v4)으로 서큘러 모드를 만들어 달라는 요청]으로 서큘러 모드 추가: 블루홀 색은 그대로 두고 랜딩 · 로그인 · 로그인 후 화면의 배경만 긁힌 질감의 곡선 다발 그림으로 바꾼다 */
+:root[data-circular] .lp-hero svg.lp-bg,:root[data-circular] .l6-bgwrap svg.lp-bg{display:none}
+/* 2026-11-30(월) [그림 속 곡선 다발과 겹쳐 어수선해서] 서큘러에서는 흘러가는 선 애니메이션(canvas)을 숨김 */
+:root[data-circular] .lp-hero canvas,:root[data-circular] .l6-bgwrap canvas{display:none}
+:root[data-circular] .lp-hero,:root[data-circular] .l6-bgwrap{background:url('./circular/hero.jpg') center/cover no-repeat}
+:root[data-circular] .maps-app-root{background:url('./circular/app.jpg') center top/cover fixed no-repeat !important}
+/* 2026-12-01(화) [붓 이펙트를 10초마다 다시 시작해 달라는 요청]으로 다시 그리기 직전에 흐려지는 .fade 추가 */
+/* 2026-11-30(월) [서큘러 랜딩에 붓으로 그리는 이펙트 요청]으로 메인 히어로는 다발이 없는 바탕 그림으로 바꾸고, 붓질로 다발을 드러내는 애니메이션 추가 */
+:root[data-circular] .lp-hero.main.lp-brush{background-image:url('./circular/hero-base.jpg')}
+.maps-brush{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}
+.maps-brush.fade{opacity:0;transition:opacity .7s ease}
+.maps-brush path{stroke-dasharray:1 2;stroke-dashoffset:1}
+.maps-brush.go path{animation:maps-brush var(--dur) var(--ease) var(--delay) both}
+@keyframes maps-brush{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+@media (prefers-reduced-motion:reduce){.maps-brush path{animation:none!important;stroke-dashoffset:0!important}}
+/* 2026-12-01(화) [칩 안에 아직 선이 보인다는 요청]으로 칩 배경에서 우측 하단 붓질 그림을 빼고 흰색 페이드와 앱 배경만 두도록 수정 */
+/* 2026-12-01(화) [전체 회원사 진행 현황의 칩을 서큘러 배경으로 보이게 해 달라는 요청]으로 칩 배경에 흰색 페이드, 우측 하단 붓질, 앱 배경을 겹쳐 추가 */
+/* 2026-12-01(화) [칩 테두리를 없앴더니 깜빡이지 않는 왼쪽 칩이 흰 바탕과 구분되지 않는다는 요청]으로 서큘러 칩에 옅은 파란 테두리 링을 항상 두고, 진행 중 칩은 그 링이 굵어졌다 돌아오도록 수정 */
+:root[data-circular] .ov-chip{box-shadow:0 0 0 1.5px rgba(24,90,157,.28)}
+@keyframes ov-ring-c{0%,100%{box-shadow:0 0 0 1.5px rgba(24,90,157,.28)}50%{box-shadow:0 0 0 3px rgba(24,90,157,.5)}}
+:root[data-circular] .ov-blink{animation-name:ov-ring-c}
+:root[data-circular] .ov-chip{background:linear-gradient(90deg,rgba(255,255,255,.88) 0%,rgba(255,255,255,.88) 45%,rgba(255,255,255,0) 100%),url('./circular/app.jpg') center/1440px auto;color:#08203F}
+:root[data-circular] .ov-chip-file{color:#3F4651}

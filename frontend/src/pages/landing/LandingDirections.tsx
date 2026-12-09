@@ -1,0 +1,46 @@
+// 2026-11-24(화) [랜딩 리뉴얼 목업 확정]으로 찾아오는길 화면 추가
+// 2026-11-24(화) [네이버 지도를 삽입하지 못해 지도 선택 탭을 없애고] 구글 지도만 크게 표시하도록 수정
+import { Banner } from './LandingLayout';
+
+const SEARCH = '서울 종로구 종로1길 50';
+const NAVER_URL = `https://map.naver.com/p/search/${encodeURIComponent(SEARCH)}`;
+const GOOGLE_URL = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(SEARCH)}`;
+// 키 없이 쓰는 구글 지도 삽입 주소는 공식 API가 아니라서, 막히면 지도 열기 버튼으로 안내한다
+const GOOGLE_EMBED = `https://maps.google.com/maps?q=${encodeURIComponent(SEARCH)}&z=17&output=embed`;
+
+export function LandingDirections() {
+  return (
+    <>
+      <Banner title="찾아오는길" seed={61} />
+      <section className="lp-wrap lp-dir">
+        <div className="info">
+          <div className="box">
+            <div className="k">회사</div>
+            <div className="co">한국마이크로소프트</div>
+            <div className="g">
+              <div className="k">주소</div>
+              <div className="v">
+                서울 종로구 종로1길 50
+                <br />
+                더 케이트윈타워 A동 13층
+              </div>
+            </div>
+            {/* 2026-12-10(목) [공개 저장소에 개인 연락처를 남기지 않으려고] 전화번호 항목 제거 */}
+          </div>
+          <div className="btns">
+            <a className="lp-btn dark" href={NAVER_URL} target="_blank" rel="noopener noreferrer">
+              네이버 지도에서 보기
+            </a>
+            <a className="lp-btn light" href={GOOGLE_URL} target="_blank" rel="noopener noreferrer">
+              구글 지도에서 보기
+            </a>
+          </div>
+        </div>
+        <div className="lp-map">
+          <iframe title="한국마이크로소프트 위치 (구글 지도)" src={GOOGLE_EMBED} loading="lazy" referrerPolicy="no-referrer-when-downgrade" />
+        </div>
+      </section>
+      <div style={{ height: 100, flex: 'none' }} />
+    </>
+  );
+}
