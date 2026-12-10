@@ -1,0 +1,16 @@
+# 2026-12-10(목) [Spark 테이블 이름이 재시작 후에도 유지되도록] PostgreSQL 메타스토어 서비스 추가
+services:
+  metastore-db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: metastore
+      POSTGRES_PASSWORD: ${METASTORE_DB_PASSWORD:?METASTORE_DB_PASSWORD를 .env에 설정하세요}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - metastore-data:/var/lib/postgresql/data
+      - ./metastore/init-hive-schema.sql:/docker-entrypoint-initdb.d/01-hive-schema.sql:ro
+
+volumes:
+  metastore-data:

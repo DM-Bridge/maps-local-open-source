@@ -9,3 +9,4 @@ bin
 obj
 
 .env
+worker/baseline-results/
