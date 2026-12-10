@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "DataPipeline",
+    "displayName": "PL_BRONZE_DELETE"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "be74f724-2e9b-4277-b79c-01148e92f2cc"
+  }
+}

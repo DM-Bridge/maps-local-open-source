@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "DataPipeline",
+    "displayName": "PL_MAPPING_DEV_FIXTURE",
+    "description": "개발용: DEV_FIXTURE 승인과 합성 릴리스 패키지로 매핑 실행 노트북을 호출합니다. 합성 데이터 전용이며 웹·백엔드가 호출하지 않습니다."
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "63a184c0-794a-4702-a835-de5cfc2024c7"
+  }
+}

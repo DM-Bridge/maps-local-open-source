@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "DataPipeline",
+    "displayName": "PL_GOLD_LOAD",
+    "description": "웹·백엔드가 매핑 실행 ID(mapping_run_id)와 그 실행의 요청(request_json)을 전달하면 해당 Candidate만 Gold에 적재한 뒤 타깃 테이블별 CSV를 내보냅니다. 승인 방식은 SQL로 고정입니다(fail-closed)."
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "7e0add6b-002d-4e44-872e-6915533774a1"
+  }
+}

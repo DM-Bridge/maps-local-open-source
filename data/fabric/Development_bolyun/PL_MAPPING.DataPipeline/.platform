@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "DataPipeline",
+    "displayName": "PL_MAPPING",
+    "description": "웹·백엔드가 승인된 매핑 실행 요청(request_json)을 전달하면 매핑 실행 노트북을 호출합니다. 결과는 Candidate와 Quarantine까지이며 Gold 적재는 PL_GOLD_LOAD가 합니다. 승인 방식은 SQL로 고정입니다(fail-closed)."
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "1ec21c8f-31c9-407e-9f1c-59f087ea9259"
+  }
+}

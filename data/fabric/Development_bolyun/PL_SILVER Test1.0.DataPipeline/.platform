@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "DataPipeline",
+    "displayName": "PL_SILVER Test1.0",
+    "description": "batch_id와 file_ids를 받아 지정한 Bronze 파일들을 Profiling합니다."
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "d97261c1-06cb-4f86-ae8d-958898b0fb1e"
+  }
+}

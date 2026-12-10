@@ -1,0 +1,76 @@
+{
+  "schemaVersion": "maps-target-model-delivery-2",
+  "executionAllowed": false,
+  "customerId": "11111111-1111-4111-8111-111111111111",
+  "batchId": "22222222-2222-4222-8222-222222222222",
+  "targetVersion": "t-synthetic-0001",
+  "targetDecisionId": "decision-synthetic-0001",
+  "structureFingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "targetFingerprint": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  "mappingRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "mappingResultVersion": "result-synthetic-1",
+  "mappingResultFingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "mappingSource": {
+    "fileId": "44444444-4444-4444-8444-444444444444",
+    "schemaId": "schema-synthetic-1",
+    "schemaHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "schemaRevision": "r1",
+    "sourceSystem": "INBOUND",
+    "sourceTable": "INBOUND_RAW",
+    "typeProfileSha256": "f6c8c025749abac7b5698d68028c96799a5b923f48500439c7c1e268b5f19b77"
+  },
+  "tables": [
+    {
+      "tableId": "INBOUND",
+      "tableName": "INBOUND",
+      "keyPolicy": {
+        "strategy": "GENERATE_ID",
+        "onDuplicateInBatch": "QUARANTINE_ALL"
+      },
+      "columns": [
+        {"columnId": "target-1", "columnName": "INBOUND_ID", "dataType": "VARCHAR(20)", "key": "PK", "nullable": "N"},
+        {"columnId": "target-2", "columnName": "CALL_TYPE", "dataType": "VARCHAR(20)", "key": "", "nullable": "N"},
+        {"columnId": "target-3", "columnName": "MEMO", "dataType": "VARCHAR(100)", "key": "", "nullable": "Y"}
+      ]
+    }
+  ],
+  "mappingRules": [
+    {
+      "approvalId": "approval-key",
+      "migrationAction": "APPLY",
+      "transferRule": "GENERATE_ID",
+      "sourceColumnId": null,
+      "sourceColumn": null,
+      "sourceDataType": null,
+      "targetTableId": "INBOUND",
+      "targetTable": "INBOUND",
+      "targetColumnId": "target-1",
+      "targetColumn": "INBOUND_ID",
+      "targetDataType": "VARCHAR(20)"
+    },
+    {
+      "approvalId": "approval-call-type",
+      "migrationAction": "APPLY",
+      "sourceColumnId": "source-1",
+      "sourceColumn": "call_type",
+      "sourceDataType": "STRING",
+      "targetTableId": "INBOUND",
+      "targetTable": "INBOUND",
+      "targetColumnId": "target-2",
+      "targetColumn": "CALL_TYPE",
+      "targetDataType": "VARCHAR(20)"
+    },
+    {
+      "approvalId": "approval-memo",
+      "migrationAction": "APPLY",
+      "sourceColumnId": "source-2",
+      "sourceColumn": "memo",
+      "sourceDataType": "STRING",
+      "targetTableId": "INBOUND",
+      "targetTable": "INBOUND",
+      "targetColumnId": "target-3",
+      "targetColumn": "MEMO",
+      "targetDataType": "VARCHAR(100)"
+    }
+  ]
+}

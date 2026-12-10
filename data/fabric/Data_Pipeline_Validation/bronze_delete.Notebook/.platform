@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Notebook",
+    "displayName": "bronze_delete",
+    "description": "Delete one rejected file's Bronze Delta table after ownership verification"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "c399611f-1d57-45bd-afca-007ce0bd405c"
+  }
+}

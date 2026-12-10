@@ -1,0 +1,981 @@
+{
+  "properties": {
+    "jobMode": "Batch",
+    "source": {
+      "type": "LakehouseTable",
+      "connectionSettings": {
+        "type": "Lakehouse",
+        "typeProperties": {
+          "workspaceId": "00000000-0000-0000-0000-000000000000",
+          "artifactId": "359e1f82-c6bf-89ac-44e4-a9c13aa296ea",
+          "rootFolder": "Tables"
+        },
+        "externalReferences": {
+          "connection": "99984b06-6470-4e5e-846c-8884233b4654"
+        }
+      }
+    },
+    "destination": {
+      "type": "LakehouseTable",
+      "connectionSettings": {
+        "type": "Lakehouse",
+        "typeProperties": {
+          "workspaceId": "00000000-0000-0000-0000-000000000000",
+          "artifactId": "359e1f82-c6bf-89ac-44e4-a9c13aa296ea",
+          "rootFolder": "Tables"
+        },
+        "externalReferences": {
+          "connection": "99984b06-6470-4e5e-846c-8884233b4654"
+        }
+      }
+    },
+    "policy": {
+      "timeout": "0.12:00:00",
+      "retry": 0
+    }
+  },
+  "activities": [
+    {
+      "id": "ddce7e18-b706-4133-a452-9cb7474fa037",
+      "properties": {
+        "source": {
+          "datasetSettings": {
+            "schema": "candidate",
+            "table": "chatbot"
+          },
+          "partitionSettings": {
+            "partitionOption": "None"
+          }
+        },
+        "destination": {
+          "partitionOption": "None",
+          "writeBehavior": "Overwrite",
+          "datasetSettings": {
+            "schema": "silver",
+            "table": "chatbot"
+          },
+          "applyVOrder": false,
+          "enableTimestampNtz": false
+        },
+        "enableStaging": false,
+        "translator": {
+          "type": "TabularTranslator",
+          "mappings": [
+            {
+              "source": {
+                "name": "session_id",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "session_id",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "channel",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "channel",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "device_type",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "device_type",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "os",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "os",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "app_version",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "app_version",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "started_at",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "started_at",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "ended_at",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "ended_at",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "duration_seconds",
+                "type": "Int64",
+                "physicalType": "long"
+              },
+              "destination": {
+                "name": "duration_seconds",
+                "physicalType": "long"
+              }
+            },
+            {
+              "source": {
+                "name": "entry_login_status",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "entry_login_status",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "is_logged_in",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "is_logged_in",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "customer_id",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "customer_id",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "consent_screen_shown",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "consent_screen_shown",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "consent_privacy_accepted",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "consent_privacy_accepted",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "consent_marketing_accepted",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "consent_marketing_accepted",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "consent_thirdparty_accepted",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "consent_thirdparty_accepted",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "consent_answered_at",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "consent_answered_at",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "product_interest",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "product_interest",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "login_gate_hit",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "login_gate_hit",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "mobile_only_redirect",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "mobile_only_redirect",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "external_site_redirect",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "external_site_redirect",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "accident_claim",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "accident_claim",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "contract_change_request",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "contract_change_request",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "benefit_event_interaction",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "benefit_event_interaction",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "resolution",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "resolution",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "intent_category_guess",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "intent_category_guess",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "nav_step",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "nav_step",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "nav_menu_level",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "nav_menu_level",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "nav_menu_name",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "nav_menu_name",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "nav_full_path",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "nav_full_path",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "nav_timestamp",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "nav_timestamp",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "user_query",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "user_query",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "query_matched",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "query_matched",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "query_matched_items",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "query_matched_items",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "query_timestamp",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "query_timestamp",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "ingest_date",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "ingest_date",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "_source_system",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "_source_system",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "_source_table",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "_source_table",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "_source_record_key",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "_source_record_key",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "_source_batch_id",
+                "type": "String"
+              },
+              "destination": {
+                "name": "_source_batch_id",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "_dq_run_id",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "_dq_run_id",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "_cleansed_yn",
+                "type": "Boolean",
+                "physicalType": "boolean"
+              },
+              "destination": {
+                "name": "_cleansed_yn",
+                "physicalType": "boolean"
+              }
+            },
+            {
+              "source": {
+                "name": "_candidate_created_at",
+                "type": "DateTime",
+                "physicalType": "timestamp"
+              },
+              "destination": {
+                "name": "_candidate_created_at",
+                "physicalType": "timestamp"
+              }
+            },
+            {
+              "source": {
+                "name": "_dq_status",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "_dq_status",
+                "physicalType": "string"
+              }
+            }
+          ]
+        },
+        "typeConversionSettings": {
+          "typeConversion": {
+            "allowDataTruncation": true,
+            "treatBooleanAsNumber": false
+          }
+        }
+      }
+    },
+    {
+      "id": "ef310f4c-7cd1-4ba9-9017-11f6468ead36",
+      "properties": {
+        "source": {
+          "datasetSettings": {
+            "schema": "candidate",
+            "table": "homepage"
+          },
+          "partitionSettings": {
+            "partitionOption": "None"
+          }
+        },
+        "destination": {
+          "partitionOption": "None",
+          "writeBehavior": "Overwrite",
+          "datasetSettings": {
+            "schema": "silver",
+            "table": "homepage"
+          },
+          "applyVOrder": false,
+          "enableTimestampNtz": false
+        },
+        "enableStaging": false,
+        "translator": {
+          "type": "TabularTranslator",
+          "mappings": [
+            {
+              "source": {
+                "name": "COMPLAINT_ID",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "COMPLAINT_ID",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "CUST_ID",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "CUST_ID",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "PRODUCT_GB",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "PRODUCT_GB",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "INBOUND_PRODUCT_CODE",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "INBOUND_PRODUCT_CODE",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "PRODUCT_CODE_MATCH_STATUS",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "PRODUCT_CODE_MATCH_STATUS",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "COMPLAINT_TP",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "COMPLAINT_TP",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "COMPLAINT_TITLE",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "COMPLAINT_TITLE",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "COMPLAINT_CONTENT",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "COMPLAINT_CONTENT",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "LANG_CD",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "LANG_CD",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "RCV_PATH",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "RCV_PATH",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "FSS_RELATED_YN",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "FSS_RELATED_YN",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "FSS_CASE_NO",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "FSS_CASE_NO",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "SENTIMENT_REF",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "SENTIMENT_REF",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "PROCESS_ST",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "PROCESS_ST",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "REG_DT",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "REG_DT",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "ANSWER_DUE_DT",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "ANSWER_DUE_DT",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "CONTACT_EMAIL",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "CONTACT_EMAIL",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "CONTACT_TEL",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "CONTACT_TEL",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "ingest_date",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "ingest_date",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "_source_system",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "_source_system",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "_source_table",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "_source_table",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "_source_record_key",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "_source_record_key",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "_source_batch_id",
+                "type": "String"
+              },
+              "destination": {
+                "name": "_source_batch_id",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "_dq_run_id",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "_dq_run_id",
+                "physicalType": "string"
+              }
+            },
+            {
+              "source": {
+                "name": "_cleansed_yn",
+                "type": "Boolean",
+                "physicalType": "boolean"
+              },
+              "destination": {
+                "name": "_cleansed_yn",
+                "physicalType": "boolean"
+              }
+            },
+            {
+              "source": {
+                "name": "_candidate_created_at",
+                "type": "DateTime",
+                "physicalType": "timestamp"
+              },
+              "destination": {
+                "name": "_candidate_created_at",
+                "physicalType": "timestamp"
+              }
+            },
+            {
+              "source": {
+                "name": "_dq_status",
+                "type": "String",
+                "physicalType": "string"
+              },
+              "destination": {
+                "name": "_dq_status",
+                "physicalType": "string"
+              }
+            }
+          ]
+        },
+        "typeConversionSettings": {
+          "typeConversion": {
+            "allowDataTruncation": true,
+            "treatBooleanAsNumber": false
+          }
+        }
+      }
+    },
+    {
+      "id": "7d6cce7f-4838-48b3-a96d-6c2746480c0f",
+      "properties": {
+        "source": {
+          "datasetSettings": {
+            "schema": "candidate",
+            "table": "inbound"
+          },
+          "partitionSettings": {
+            "partitionOption": "None"
+          }
+        },
+        "destination": {
+          "partitionOption": "None",
+          "writeBehavior": "Overwrite",
+          "datasetSettings": {
+            "schema": "silver",
+            "table": "inbound"
+          },
+          "applyVOrder": false,
+          "enableTimestampNtz": false
+        },
+        "enableStaging": false,
+        "translator": {
+          "type": "TabularTranslator"
+        },
+        "typeConversionSettings": {
+          "typeConversion": {
+            "allowDataTruncation": true,
+            "treatBooleanAsNumber": false
+          }
+        }
+      }
+    },
+    {
+      "id": "293104b8-5827-47d6-9637-a069659acffe",
+      "properties": {
+        "source": {
+          "datasetSettings": {
+            "schema": "candidate",
+            "table": "outbound"
+          },
+          "partitionSettings": {
+            "partitionOption": "None"
+          }
+        },
+        "destination": {
+          "partitionOption": "None",
+          "writeBehavior": "Overwrite",
+          "datasetSettings": {
+            "schema": "silver",
+            "table": "outbound"
+          },
+          "applyVOrder": false,
+          "enableTimestampNtz": false
+        },
+        "enableStaging": false,
+        "translator": {
+          "type": "TabularTranslator"
+        },
+        "typeConversionSettings": {
+          "typeConversion": {
+            "allowDataTruncation": true,
+            "treatBooleanAsNumber": false
+          }
+        }
+      }
+    },
+    {
+      "id": "482c6a69-fd08-4be5-adcf-073720bf4e58",
+      "properties": {
+        "source": {
+          "datasetSettings": {
+            "schema": "candidate",
+            "table": "salesforce"
+          },
+          "partitionSettings": {
+            "partitionOption": "None"
+          }
+        },
+        "destination": {
+          "partitionOption": "None",
+          "writeBehavior": "Overwrite",
+          "datasetSettings": {
+            "schema": "silver",
+            "table": "salesforce"
+          },
+          "applyVOrder": false,
+          "enableTimestampNtz": false
+        },
+        "enableStaging": false,
+        "translator": {
+          "type": "TabularTranslator"
+        },
+        "typeConversionSettings": {
+          "typeConversion": {
+            "allowDataTruncation": true,
+            "treatBooleanAsNumber": false
+          }
+        }
+      }
+    }
+  ]
+}

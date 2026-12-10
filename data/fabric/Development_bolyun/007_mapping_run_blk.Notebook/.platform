@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Notebook",
+    "displayName": "007_mapping_run_blk",
+    "description": "승인된 Target 모델·매핑 릴리스를 Silver에 적용하는 공통 Transformation Engine. 승인 게이트 통과 후 변환·검증하여 Candidate와 Quarantine에 저장하고 실행 이력을 기록합니다. Gold는 쓰지 않습니다."
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "e3e73b35-3d23-4155-bbc1-05f102d0430f"
+  }
+}

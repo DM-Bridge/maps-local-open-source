@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Notebook",
+    "displayName": "003_type_inference_blk",
+    "description": "Bronze 테이블에서 지정한 batch_id와 file_id의 데이터를 읽어 컬럼별 데이터 타입을 추론합니다. 추론 결과는 file_type_inference Delta 테이블에 저장되며, 같은 배치·파일·컬럼으로 다시 실행하면 기존 결과를 갱신합니다. Profiling, DQ, AI Mapping 등 후속 모듈은 공통 조회 모듈을 통해 이 결과를 사용할 수 있습니다."
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "b71f8a9d-2b34-4a4f-a48b-3d2f6f10e901"
+  }
+}

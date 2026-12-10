@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Notebook",
+    "displayName": "004_profiling_blk",
+    "description": "Bronze batch와 file 단위로 전체 컬럼 통계를 계산하고, 모든 컬럼 분석 성공 후 결과를 단일 Delta 커밋으로 저장합니다."
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "4b4f2b3c-75bb-49e2-a8f5-19b386c74f01"
+  }
+}

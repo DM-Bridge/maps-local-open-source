@@ -1,0 +1,70 @@
+{
+  "properties": {
+    "activities": [
+      {
+        "type": "TridentNotebook",
+        "typeProperties": {
+          "notebookId": "c0a8c0df-d3e1-a82f-482e-748af8a3b601",
+          "workspaceId": "00000000-0000-0000-0000-000000000000",
+          "parameters": {
+            "customer_name": {
+              "value": {
+                "value": "@pipeline().parameters.customer_name",
+                "type": "Expression"
+              },
+              "type": "string"
+            },
+            "customer_id": {
+              "value": {
+                "value": "@pipeline().parameters.customer_id",
+                "type": "Expression"
+              },
+              "type": "string"
+            },
+            "ingest_date": {
+              "value": {
+                "value": "@pipeline().parameters.ingest_date",
+                "type": "Expression"
+              },
+              "type": "string"
+            },
+            "batch_id": {
+              "value": {
+                "value": "@pipeline().parameters.batch_id",
+                "type": "Expression"
+              },
+              "type": "string"
+            }
+          }
+        },
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureInput": false,
+          "secureOutput": false
+        },
+        "name": "Bronze_Load",
+        "dependsOn": []
+      }
+    ],
+    "parameters": {
+      "ingest_date": {
+        "type": "string",
+        "defaultValue": "2026-11-11"
+      },
+      "batch_id": {
+        "type": "string",
+        "defaultValue": "01234567-89ab-4cde-8012-3456789abcde"
+      },
+      "customer_id": {
+        "type": "string",
+        "defaultValue": "fe896a81-3566-4e7e-befb-fe22af3ef264"
+      },
+      "customer_name": {
+        "type": "string",
+        "defaultValue": "블랍업로드테스트1110"
+      }
+    }
+  }
+}

@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Silver Load 분리 설계·구현·실행 안내</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1d2330; --muted: #5b6577; --line: #dde2ea; --card: #f5f7fa;
+    --accent: #1f5fbf; --ok: #1a7f4b; --warn: #a15c00; --code: #eef1f6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171d; --fg: #e6e9ef; --muted: #9aa4b5; --line: #2b3240; --card: #1b2029;
+            --accent: #7aa7f0; --ok: #5ccf96; --warn: #f0b35c; --code: #222836; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 15px/1.65 -apple-system, "Segoe UI", "Malgun Gothic", sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  h2 { font-size: 20px; margin: 40px 0 12px; padding-top: 8px; border-top: 1px solid var(--line); }
+  h3 { font-size: 16px; margin: 24px 0 8px; }
+  p, li { margin: 6px 0; }
+  .sub { color: var(--muted); margin-bottom: 20px; }
+  code, pre { font-family: Consolas, "SF Mono", monospace; font-size: 13px; }
+  code { background: var(--code); padding: 1px 5px; border-radius: 4px; }
+  pre { background: var(--code); padding: 12px 14px; border-radius: 8px; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 14px; display: block; overflow-x: auto; }
+  th, td { border: 1px solid var(--line); padding: 7px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--card); white-space: nowrap; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; margin: 12px 0; }
+  .flow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 10px 0; }
+  .step { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+  .step.new { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .arrow { color: var(--muted); }
+  .ok { color: var(--ok); font-weight: 600; }
+  .warn { color: var(--warn); font-weight: 600; }
+  nav a { margin-right: 12px; color: var(--accent); text-decoration: none; font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Silver Load 분리 — 설계·구현·실행 안내</h1>
+  <p class="sub">기준 브랜치 <code>feat/dq-candidate-silver-load-split</code> (<code>origin/develop</code> 41f4e5c에서 분기) · 작성 2026-11-22 · 적용 범위: <code>fabric/Development_bolyun/</code>과 <code>src/data_pipeline/</code></p>
+  <nav>
+    <a href="#flow">워크플로우</a><a href="#storage">저장 규칙</a><a href="#run">실행 방법</a>
+    <a href="#recover">재실행·복구</a><a href="#tests">테스트</a><a href="#files">파일</a><a href="#open">미확인·제약</a>
+  </nav>
+
+  <h2 id="flow">1. 전체 워크플로우</h2>
+  <h3>변경 전</h3>
+  <div class="flow">
+    <span class="step">bronze_load</span><span class="arrow">→</span>
+    <span class="step">schema_management</span><span class="arrow">→</span>
+    <span class="step">type_inference</span><span class="arrow">→</span>
+    <span class="step">technical_dq &amp; cleansing</span><span class="arrow">→</span>
+    <span class="step">Silver 직접 게시 <code>LH_MAPS_SILVER__dbo.silver_file_*</code></span>
+  </div>
+  <h3>변경 후</h3>
+  <div class="flow">
+    <span class="step">bronze_load</span><span class="arrow">→</span>
+    <span class="step">schema_management</span><span class="arrow">→</span>
+    <span class="step">type_inference</span><span class="arrow">→</span>
+    <span class="step">(profiling, 파이프라인 밖)</span><span class="arrow">→</span>
+    <span class="step">technical_dq &amp; cleansing</span><span class="arrow">→</span>
+    <span class="step">candidate</span><span class="arrow">⇢ 사람이 실행 ⇢</span>
+    <span class="step new">silver_load</span><span class="arrow">→</span>
+    <span class="step">Silver</span>
+  </div>
+  <table>
+    <tr><th>모듈</th><th>책임</th><th>입력</th><th>출력</th></tr>
+    <tr><td><code>005_dq_run_blk</code> (technical_dq)</td><td>기술 DQ 플래그·결정적 클렌징. <b>Silver를 만들거나 갱신하지 않는다.</b></td><td><code>LH_MAPS_Bronze__dbo.bronze_file_{id}</code>, 스키마 정의, 타입 추론</td><td><code>LH_MAPS_SILVER__candidate.candidate_file_{id}</code>, <code>dq_run_history</code>, <code>dq_rule_result</code></td></tr>
+    <tr><td><code>006_silver_load_blk</code> (신규)</td><td>Candidate 검증 후 Silver 테이블 생성·교체. 사람이 수동 실행.</td><td>Candidate 테이블, <code>dq_run_history</code></td><td><code>LH_MAPS_SILVER__dbo.silver_file_{id}</code>, <code>LH_MAPS_META__dbo.silver_load_history</code></td></tr>
+  </table>
+
+  <h2 id="storage">2. Candidate와 Silver 저장 규칙</h2>
+  <table>
+    <tr><th>구분</th><th>위치</th><th>규칙</th></tr>
+    <tr><td>Candidate</td><td><code>LH_MAPS_SILVER__candidate.candidate_file_{file_id(하이픈 제거)}</code></td><td>DQ 통과 행(경고 플래그 포함). 컬럼은 Bronze 업무 컬럼 + <code>__maps_meta_*</code> 계보 + <code>__maps_dq_run_id</code>, <code>__maps_dq_warning_codes</code>. DQ 재실행은 스테이징 → 전체 교체. <code>candidate</code> 스키마가 없으면 DQ가 <code>CREATE SCHEMA IF NOT EXISTS</code>로 생성한다.</td></tr>
+    <tr><td>Silver</td><td><code>LH_MAPS_SILVER__dbo.silver_file_{file_id}</code></td><td>기존 위치·이름 유지. Candidate와 같은 컬럼. 파일당 최신 게시 결과 1벌(스테이징 → Delta 덮어쓰기).</td></tr>
+    <tr><td>DQ 이력</td><td><code>LH_MAPS_META__dbo.dq_run_history</code></td><td>성공 시 <code>publish_status = CANDIDATE_PUBLISHED</code>. silver_load는 이 값이 있는 가장 최근 성공 실행만 신뢰한다.</td></tr>
+    <tr><td>적재 이력</td><td><code>LH_MAPS_META__dbo.silver_load_history</code></td><td>시도(attempt)별 1행: 상태(RUNNING/SUCCEEDED/FAILED), 실패 단계, 오류 유형, 적재 행 수. 키 <code>(silver_load_run_id, attempt_no)</code>. 최초 실행 시 자동 생성.</td></tr>
+  </table>
+  <div class="card"><b>생명주기.</b> Candidate는 silver_load가 읽기만 하며 지우거나 바꾸지 않는다. 다음 DQ 실행(규칙·클렌징 버전 변경 등)이 새 결과로 교체할 때까지 유지된다. Silver는 silver_load 성공 시에만 바뀐다.</div>
+
+  <h2 id="run">3. 사람이 silver_load를 실행하는 방법</h2>
+  <ol>
+    <li>Fabric 워크스페이스 <code>WS_MAPS_DEV</code>에서 <code>006_silver_load_blk</code> 노트북을 연다. (Git 동기화로 항목이 보여야 한다.)</li>
+    <li>첫 셀 파라미터를 채운다: <code>batch_id</code>(필수), <code>file_ids</code>(JSON 배열 또는 쉼표 구분, 필수), <code>pipeline_run_id</code>(선택, 비우면 <code>manual-…</code> 자동 생성).</li>
+    <li>전체 실행한다. 파일별 결과가 <code>LOADED</code> / <code>SKIPPED</code> / <code>FAILED</code>로 출력된다.</li>
+  </ol>
+<pre>batch_id = "11111111-2222-3333-4444-555555555555"
+file_ids = '["aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"]'</pre>
+  <p><code>batch_id</code>와 <code>file_id</code>는 Bronze 적재 노트북의 exit 값·파이프라인 실행 출력에서 확인한다. 사전 조건: 해당 파일의 technical_dq가 성공(Candidate 게시)했고, 노트북에 <code>LH_MAPS_Bronze</code>·<code>LH_MAPS_META</code>·<code>LH_MAPS_SILVER</code>가 연결되어 있어야 한다.</p>
+  <p class="warn">웹 UI·버튼·파이프라인 연결은 만들지 않았다. 아래 "확인되지 않은 연결점"을 본다.</p>
+
+  <h2>4. 격리 데이터 0건일 때</h2>
+  <ul>
+    <li>silver_load는 격리(quarantine) 테이블을 읽지 않고 격리 건수로 적재 여부를 정하지 않는다. 격리가 0건이든 있든 같은 흐름이다.</li>
+    <li>현재 개발 DQ에는 격리 경로 자체가 없다(규칙은 모두 <code>WARN + FLAG</code>, 파싱 실패는 Bronze에서 FAILFAST). 전부 공백인 행만 제외·집계되고 격리 테이블은 만들지 않는다. 즉 현 구현은 항상 "격리 0건"과 같다.</li>
+    <li>Candidate가 0행이어도(전 행 공백 제외 등) 빈 Silver 테이블을 정상 적재한다. 이 경우의 근거는 Candidate 행이 아니라 <code>dq_run_history</code>다.</li>
+  </ul>
+
+  <h2 id="recover">5. 재실행·중복 방지·오류 복구</h2>
+  <table>
+    <tr><th>상황</th><th>동작</th></tr>
+    <tr><td>같은 입력으로 재실행</td><td><code>silver_load_run_id</code>(batch·file·dq_run_id로 결정)에 SUCCEEDED 이력이 있고 Silver의 행 수·dq_run_id가 Candidate와 같으면 <b>SKIPPED</b>. 쓰기·이력 추가 없음.</td></tr>
+    <tr><td>성공 후 Silver가 삭제/변경됨</td><td>검증이 어긋나므로 재적재(새 attempt). 덮어쓰기라 행이 쌓이지 않는다.</td></tr>
+    <tr><td>DQ가 새 결과로 Candidate 교체</td><td>새 <code>dq_run_id</code> → 새 논리 실행으로 Silver를 새 Candidate로 교체.</td></tr>
+    <tr><td>스테이징 쓰기 실패</td><td>Silver는 만들어지지 않거나 이전 내용 그대로. FAILED 기록(<code>failed_stage=STAGING_WRITE</code>) 후 오류 전파.</td></tr>
+    <tr><td>게시(덮어쓰기) 실패</td><td>Delta 덮어쓰기는 한 트랜잭션이라 이전 Silver 보존. Candidate도 그대로. FAILED 기록(<code>PUBLISH</code>).</td></tr>
+    <tr><td>재시도</td><td>같은 파라미터로 다시 실행하면 attempt+1로 재적재. 스테이징은 실패·성공 모두 정리.</td></tr>
+    <tr><td>Candidate 없음·미게시·다른 DQ 실행의 행이 섞임</td><td>Silver를 건드리지 않고 <code>CandidateNotReadyError</code>. technical_dq를 먼저 다시 실행.</td></tr>
+    <tr><td>여러 file_id 중 일부 실패</td><td>파일별 독립. 나머지는 계속 적재하고 마지막에 실패 요약과 함께 노트북 실패.</td></tr>
+    <tr><td>이력 기록 실패</td><td>원래 오류를 가리지 않는다.</td></tr>
+  </table>
+  <p>technical_dq 쪽: 같은 논리 실행이 <code>CANDIDATE_PUBLISHED</code>로 성공했고 Candidate 테이블이 있으면 재사용. 과거(Silver 직접 게시) 성공 이력은 Candidate가 없으므로 재실행된다.</p>
+
+  <h2 id="tests">6. 테스트 시나리오와 실행 결과</h2>
+  <p>환경: Windows, Python 3.14, PySpark 4.3.0, Java 17. 명령: <code>python -m unittest tests.&lt;module&gt;</code> (모듈별).</p>
+  <table>
+    <tr><th>요구 시나리오</th><th>테스트</th><th>결과</th></tr>
+    <tr><td>DQ 통과 데이터가 candidate에 저장</td><td><code>test_dq_fabric_storage</code>: 스테이징·최종 모두 <code>LH_MAPS_SILVER__candidate.candidate_file_*</code>, 규칙 결과가 게시보다 먼저 저장</td><td class="ok">통과</td></tr>
+    <tr><td>DQ 완료만으로 Silver 미생성·미갱신</td><td><code>test_dq_completion_never_creates_or_updates_silver</code>, <code>test_dq_code_no_longer_references_silver_tables</code></td><td class="ok">통과</td></tr>
+    <tr><td>격리 0건에서 candidate 흐름</td><td><code>test_dq_with_zero_quarantine_rows_still_publishes_candidate</code>, <code>test_load_does_not_depend_on_quarantine</code>, <code>test_empty_candidate_is_loaded_as_empty_silver</code></td><td class="ok">통과</td></tr>
+    <tr><td>candidate → Silver 적재</td><td><code>test_load_copies_candidate_rows_into_silver_and_records_history</code>, 계약 테스트(DQ와 이름·컬럼 일치)</td><td class="ok">통과</td></tr>
+    <tr><td>재실행 중복·손실 없음</td><td><code>test_second_run_is_skipped…</code>, <code>test_reload_when_silver_*</code>, <code>test_candidate_is_left_untouched</code>, <code>test_new_dq_run_replaces…</code></td><td class="ok">통과</td></tr>
+    <tr><td>실패 후 안전한 재시도</td><td><code>test_publish_failure_keeps_previous_silver…</code>, <code>test_staging_failure…</code>, <code>test_original_error_survives_history_failure</code>, <code>test_continues_after_a_failed_file…</code></td><td class="ok">통과</td></tr>
+    <tr><td>저장소 규칙</td><td><code>RepositoryLayoutTests</code>: Validation·Baseline에 silver_load 없음, 기존 파이프라인 미연결 / <code>test_notebook_builtin_resource_sync</code>: 리소스 사본 동기화</td><td class="ok">통과</td></tr>
+  </table>
+  <table>
+    <tr><th>모듈</th><th>결과</th></tr>
+    <tr><td>test_silver_load (신규)</td><td class="ok">30 tests OK</td></tr>
+    <tr><td>test_dq_fabric_storage</td><td class="ok">9 OK</td></tr>
+    <tr><td>test_parse_failure_policy</td><td class="ok">14 OK</td></tr>
+    <tr><td>test_notebook_builtin_resource_sync</td><td class="ok">8 OK</td></tr>
+    <tr><td>test_technical_dq_rules</td><td class="ok">7 OK (1 skip)</td></tr>
+    <tr><td>그 외 모듈(bronze_schema, canonical_projection, gold_validation_runner, inference_json_writer, profiling_*, schema_*, type_inference_*)</td><td class="ok">모두 OK</td></tr>
+    <tr><td>test_bronze_lineage_migration</td><td class="warn">오류 — 존재하지 않는 <code>Baseline/00_bronze_load.Notebook/.../ingest.py</code> 경로를 읽음(이번 변경과 무관한 기존 문제)</td></tr>
+    <tr><td>test_gold_validation_pk_dedup</td><td class="warn">실행 불가 — <code>pytest</code> 미설치(로컬 환경)</td></tr>
+  </table>
+  <div class="card"><b>검증 범위의 한계.</b> 위 테스트는 인메모리 가짜 Spark로 상태 전이·검증·멱등성 로직을 확인한다. 실제 Delta 쓰기(<code>overwrite</code> 원자성), <code>SHOW SCHEMAS</code> 동작, Fabric 노트북 실행, Lakehouse 간 3-part 이름 해석은 Fabric 런타임이 필요해 로컬에서 실행하지 못했다. <code>WS_MAPS_DEV</code>에서 통합 테스트가 필요하다.</div>
+
+  <h2 id="files">7. 주요 구현 파일</h2>
+  <table>
+    <tr><th>경로</th><th>내용</th></tr>
+    <tr><td><code>src/data_pipeline/dq/dq_config.py</code>, <code>dq_runner.py</code>, <code>dq_orchestrator.py</code></td><td>Silver 게시 제거, Candidate 게시·스키마 자동 생성·<code>CANDIDATE_PUBLISHED</code> 기록. <code>prepare_silver_rows</code>→<code>prepare_candidate_rows</code>, <code>silver_row_count</code>→<code>candidate_row_count</code>로 이름 변경</td></tr>
+    <tr><td><code>src/data_pipeline/silver_load/{silver_config,silver_repository,silver_loader}.py</code></td><td>신규. 위치 상수, 이력 저장·조회, 적재 로직</td></tr>
+    <tr><td><code>fabric/Development_bolyun/005_dq_run_blk.Notebook/</code></td><td>notebook-content(재사용 조건·안내 문구), <code>.platform</code> 설명, 리소스 사본 3개 동기화</td></tr>
+    <tr><td><code>fabric/Development_bolyun/006_silver_load_blk.Notebook/</code></td><td>신규 노트북(<code>.platform</code> logicalId <code>c89e11f8-…</code>, <code>notebook-settings.json</code>, <code>Resources/builtin/silver_load/</code> 사본)</td></tr>
+    <tr><td><code>tests/test_silver_load.py</code> 외</td><td>신규 테스트 및 기존 DQ·동기화 테스트 갱신</td></tr>
+    <tr><td><code>docs/technical-dq.md</code>, <code>docs/repo-status.md</code></td><td>흐름·ID 대응표 갱신</td></tr>
+  </table>
+
+  <h2 id="open">8. 확인되지 않은 연결점, 가정, 남은 제약</h2>
+  <h3>저장소에서 확인한 실행 흐름</h3>
+  <ul>
+    <li>개발 파이프라인 <code>PL_BRONZE_LOAD Test</code>: Bronze_Load → ForEach_File(Schema_Management → Data_Type_inference → Technical_DQ). Silver 적재 단계는 없다.</li>
+    <li><code>PL_SILVER Test1.0</code>은 이름과 달리 Profiling 노트북(<code>004_profiling_blk</code>)만 호출하는 파이프라인이다. Silver 적재 트리거가 아니다.</li>
+    <li><code>Dev_Task/from_silvercandidate_to_silver</code> CopyJob은 <code>candidate.&lt;source&gt;</code> → <code>silver.&lt;source&gt;</code>(소스 단위, 5개 소스) 복사이며 새 파일 단위 구조(<code>candidate_file_*</code>)와 이름·스키마가 달라 연결하지 않았다.</li>
+  </ul>
+  <h3>확인되지 않은 연결점</h3>
+  <ul>
+    <li>사람이 silver_load를 실행하게 할 기존 파이프라인·UI·버튼은 저장소에 없다. 임의로 만들지 않았고, 현재는 Fabric에서 노트북을 직접 실행한다. 추후 필요하면 별도 파이프라인(<code>batch_id</code>, <code>file_ids</code> 파라미터)을 <code>pipeline</code> 모듈 변경으로 추가한다.</li>
+    <li>워크스페이스에 실제 동기화된 커밋, <code>LH_MAPS_SILVER</code>의 <code>candidate</code> 스키마 존재 여부는 저장소만으로 알 수 없다. 없으면 DQ가 생성한다(Baseline 문서는 사전 생성이 필요하다고 적었으나 개발 DQ는 자동 생성). 스키마 생성 권한이 필요하며, 스키마 지원 Lakehouse가 아니면 실패한다.</li>
+  </ul>
+  <h3>가정</h3>
+  <ul>
+    <li>Silver 위치·이름은 현재 개발 DQ가 쓰던 <code>LH_MAPS_SILVER__dbo.silver_file_{id}</code>를 유지한다(하위 호환). Candidate는 Baseline 규약(<code>candidate</code> 스키마)을 따라 파일 단위 이름으로 둔다.</li>
+    <li>Silver는 파일당 최신 게시 결과 1벌이며 이력 버전 컬럼은 두지 않는다(기존 방침 유지).</li>
+    <li>모듈명 <code>silver_load</code>는 <code>docs/GIT_WORKFLOW.md</code> 모듈 목록에 없다. 커밋·PR 제목에는 <code>dq</code>를 쓰고, 별도 모듈 추가는 팀 협의 사항이다.</li>
+  </ul>
+  <h3>남은 제약</h3>
+  <ul>
+    <li><b>배포 기준 <code>Data_Pipeline_Validation/technical_dq</code>는 변경하지 않았다.</b> 요구사항(개발본은 Development_bolyun에만)에 따른 것이며, 이 노트북은 여전히 DQ 완료 시 Silver를 직접 게시한다. 개발 검증 후 배포 기준에 반영할지는 별도 결정이 필요하다.</li>
+    <li>Baseline 02~04는 별도 흐름(소스 단위 candidate/quarantine/silver)이라 영향받지 않는다.</li>
+    <li>이미 Silver 직접 게시로 생성된 <code>silver_file_*</code>가 있으면 첫 silver_load가 이를 교체한다.</li>
+    <li>Fabric 실환경 통합 테스트(<code>WS_MAPS_DEV</code>) 미실시. 변경은 커밋하지 않았다.</li>
+  </ul>
+</main>
+</body>
+</html>

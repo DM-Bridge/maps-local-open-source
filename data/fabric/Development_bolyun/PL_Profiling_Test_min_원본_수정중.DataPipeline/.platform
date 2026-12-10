@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "DataPipeline",
+    "displayName": "PL_Profiling_Test_min_원본_수정중"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "16a9bc0f-3af8-9134-43f7-a33f0addf655"
+  }
+}

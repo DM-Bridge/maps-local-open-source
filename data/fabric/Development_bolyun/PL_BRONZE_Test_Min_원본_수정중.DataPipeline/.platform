@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "DataPipeline",
+    "displayName": "PL_BRONZE_Test_Min_원본_수정중"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "8acc2401-ab3a-afef-4bbd-9590c6f5aee9"
+  }
+}

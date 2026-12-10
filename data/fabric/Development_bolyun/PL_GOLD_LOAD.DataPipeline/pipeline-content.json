@@ -1,0 +1,124 @@
+{
+  "properties": {
+    "activities": [
+      {
+        "type": "TridentNotebook",
+        "typeProperties": {
+          "notebookId": "e9d830c3-0ac8-48b3-9426-d1a87d59d0b9",
+          "workspaceId": "00000000-0000-0000-0000-000000000000",
+          "parameters": {
+            "pipeline_run_id": {
+              "value": {
+                "value": "@pipeline().RunId",
+                "type": "Expression"
+              },
+              "type": "string"
+            },
+            "request_json": {
+              "value": {
+                "value": "@pipeline().parameters.request_json",
+                "type": "Expression"
+              },
+              "type": "string"
+            },
+            "mapping_run_id": {
+              "value": {
+                "value": "@pipeline().parameters.mapping_run_id",
+                "type": "Expression"
+              },
+              "type": "string"
+            },
+            "authorization_mode": {
+              "value": "SQL",
+              "type": "string"
+            },
+            "environment": {
+              "value": "",
+              "type": "string"
+            },
+            "fixture_package_uri": {
+              "value": "",
+              "type": "string"
+            },
+            "fixture_package_sha256": {
+              "value": "",
+              "type": "string"
+            }
+          }
+        },
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureInput": false,
+          "secureOutput": false
+        },
+        "name": "Gold_Load",
+        "dependsOn": []
+      },
+      {
+        "type": "TridentNotebook",
+        "typeProperties": {
+          "notebookId": "5dd9abe4-6e8a-4b66-a063-7231caf62061",
+          "workspaceId": "00000000-0000-0000-0000-000000000000",
+          "parameters": {
+            "pipeline_run_id": {
+              "value": {
+                "value": "@pipeline().RunId",
+                "type": "Expression"
+              },
+              "type": "string"
+            },
+            "customer_id": {
+              "value": {
+                "value": "@json(activity('Gold_Load').output.result.exitValue).customer_id",
+                "type": "Expression"
+              },
+              "type": "string"
+            },
+            "batch_id": {
+              "value": {
+                "value": "@json(activity('Gold_Load').output.result.exitValue).batch_id",
+                "type": "Expression"
+              },
+              "type": "string"
+            },
+            "gold_load_run_id": {
+              "value": {
+                "value": "@json(activity('Gold_Load').output.result.exitValue).gold_load_run_id",
+                "type": "Expression"
+              },
+              "type": "string"
+            }
+          }
+        },
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureInput": false,
+          "secureOutput": false
+        },
+        "name": "Target_Export",
+        "dependsOn": [
+          {
+            "activity": "Gold_Load",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ]
+      }
+    ],
+    "parameters": {
+      "request_json": {
+        "type": "string",
+        "defaultValue": ""
+      },
+      "mapping_run_id": {
+        "type": "string",
+        "defaultValue": ""
+      }
+    }
+  }
+}

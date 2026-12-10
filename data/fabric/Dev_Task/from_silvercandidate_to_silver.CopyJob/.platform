@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "CopyJob",
+    "displayName": "from_silvercandidate_to_silver",
+    "description": "LH_MAPS_SILVER.candiate.{source} 테이블들을 LH_MAPS_SILVER.silver.{source} 로 복사하는 작업. "
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "36ee2e7b-2638-b57e-4516-0f4860956e63"
+  }
+}

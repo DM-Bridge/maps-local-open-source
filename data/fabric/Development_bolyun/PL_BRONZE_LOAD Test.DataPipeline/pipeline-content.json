@@ -1,0 +1,201 @@
+{
+  "properties": {
+    "activities": [
+      {
+        "type": "TridentNotebook",
+        "typeProperties": {
+          "notebookId": "c0a8c0df-d3e1-a82f-482e-748af8a3b601",
+          "workspaceId": "00000000-0000-0000-0000-000000000000",
+          "parameters": {
+            "customer_name": {
+              "value": {
+                "value": "@pipeline().parameters.customer_name",
+                "type": "Expression"
+              },
+              "type": "string"
+            },
+            "customer_id": {
+              "value": {
+                "value": "@pipeline().parameters.customer_id",
+                "type": "Expression"
+              },
+              "type": "string"
+            },
+            "ingest_date": {
+              "value": {
+                "value": "@pipeline().parameters.ingest_date",
+                "type": "Expression"
+              },
+              "type": "string"
+            },
+            "batch_id": {
+              "value": {
+                "value": "@pipeline().parameters.batch_id",
+                "type": "Expression"
+              },
+              "type": "string"
+            }
+          }
+        },
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureInput": false,
+          "secureOutput": false
+        },
+        "name": "Bronze_Load",
+        "dependsOn": []
+      },
+      {
+        "type": "ForEach",
+        "typeProperties": {
+          "isSequential": true,
+          "items": {
+            "value": "@json(activity('Bronze_Load').output.result.exitValue).file_ids",
+            "type": "Expression"
+          },
+          "activities": [
+            {
+              "type": "TridentNotebook",
+              "typeProperties": {
+                "notebookId": "4f6c24bc-7789-bbae-42cf-853d095bb75c",
+                "workspaceId": "00000000-0000-0000-0000-000000000000",
+                "parameters": {
+                  "file_id": {
+                    "value": {
+                      "value": "@item()",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  }
+                }
+              },
+              "policy": {
+                "timeout": "0.12:00:00",
+                "retry": 0,
+                "retryIntervalInSeconds": 30,
+                "secureInput": false,
+                "secureOutput": false
+              },
+              "name": "Schema_Management",
+              "dependsOn": []
+            },
+            {
+              "type": "TridentNotebook",
+              "typeProperties": {
+                "notebookId": "b71f8a9d-2b34-4a4f-a48b-3d2f6f10e901",
+                "workspaceId": "00000000-0000-0000-0000-000000000000",
+                "parameters": {
+                  "batch_id": {
+                    "value": {
+                      "value": "@pipeline().parameters.batch_id",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "file_id": {
+                    "value": {
+                      "value": "@item()",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  }
+                }
+              },
+              "policy": {
+                "timeout": "0.12:00:00",
+                "retry": 0,
+                "retryIntervalInSeconds": 30,
+                "secureInput": false,
+                "secureOutput": false
+              },
+              "name": "Data_Type_inference",
+              "dependsOn": [
+                {
+                  "activity": "Schema_Management",
+                  "dependencyConditions": [
+                    "Succeeded"
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "TridentNotebook",
+              "typeProperties": {
+                "notebookId": "a04cf8e1-23c2-47d2-9f18-81c865fa429a",
+                "workspaceId": "00000000-0000-0000-0000-000000000000",
+                "parameters": {
+                  "pipeline_run_id": {
+                    "value": {
+                      "value": "@pipeline().RunId",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "batch_id": {
+                    "value": {
+                      "value": "@pipeline().parameters.batch_id",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "file_id": {
+                    "value": {
+                      "value": "@item()",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  }
+                }
+              },
+              "policy": {
+                "timeout": "0.12:00:00",
+                "retry": 0,
+                "retryIntervalInSeconds": 30,
+                "secureInput": false,
+                "secureOutput": false
+              },
+              "name": "Technical_DQ",
+              "dependsOn": [
+                {
+                  "activity": "Data_Type_inference",
+                  "dependencyConditions": [
+                    "Succeeded"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "name": "ForEach_File",
+        "dependsOn": [
+          {
+            "activity": "Bronze_Load",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ]
+      }
+    ],
+    "parameters": {
+      "ingest_date": {
+        "type": "string",
+        "defaultValue": "2026-11-11"
+      },
+      "batch_id": {
+        "type": "string",
+        "defaultValue": "11111111-89ab-4cde-8012-3456789abcde"
+      },
+      "customer_id": {
+        "type": "string",
+        "defaultValue": "fe896a81-3566-4e7e-befb-fe22af3ef264"
+      },
+      "customer_name": {
+        "type": "string",
+        "defaultValue": "TESTBLK"
+      }
+    }
+  }
+}

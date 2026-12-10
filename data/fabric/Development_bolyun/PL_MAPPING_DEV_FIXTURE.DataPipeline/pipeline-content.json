@@ -1,0 +1,81 @@
+{
+  "properties": {
+    "activities": [
+      {
+        "type": "TridentNotebook",
+        "typeProperties": {
+          "notebookId": "e3e73b35-3d23-4155-bbc1-05f102d0430f",
+          "workspaceId": "00000000-0000-0000-0000-000000000000",
+          "parameters": {
+            "pipeline_run_id": {
+              "value": {
+                "value": "@pipeline().RunId",
+                "type": "Expression"
+              },
+              "type": "string"
+            },
+            "request_json": {
+              "value": {
+                "value": "@pipeline().parameters.request_json",
+                "type": "Expression"
+              },
+              "type": "string"
+            },
+            "authorization_mode": {
+              "value": "DEV_FIXTURE",
+              "type": "string"
+            },
+            "environment": {
+              "value": {
+                "value": "@pipeline().parameters.environment",
+                "type": "Expression"
+              },
+              "type": "string"
+            },
+            "fixture_package_uri": {
+              "value": {
+                "value": "@pipeline().parameters.fixture_package_uri",
+                "type": "Expression"
+              },
+              "type": "string"
+            },
+            "fixture_package_sha256": {
+              "value": {
+                "value": "@pipeline().parameters.fixture_package_sha256",
+                "type": "Expression"
+              },
+              "type": "string"
+            }
+          }
+        },
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureInput": false,
+          "secureOutput": false
+        },
+        "name": "Mapping_Run",
+        "dependsOn": []
+      }
+    ],
+    "parameters": {
+      "request_json": {
+        "type": "string",
+        "defaultValue": ""
+      },
+      "environment": {
+        "type": "string",
+        "defaultValue": "dev"
+      },
+      "fixture_package_uri": {
+        "type": "string",
+        "defaultValue": ""
+      },
+      "fixture_package_sha256": {
+        "type": "string",
+        "defaultValue": ""
+      }
+    }
+  }
+}
