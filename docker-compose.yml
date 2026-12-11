@@ -1,3 +1,4 @@
+# 2026-12-11(금) [Azure · Fabric 없이 웹에서 브론즈부터 실버까지 실행하려고] 메타스토어 DB와 worker 서비스 추가, API에 로컬 연결 설정 추가
 # 2026-12-09(수) [오픈소스 로컬 실행을 docker compose 한 번으로 하려고] SQL Server, API, 화면 구성 추가
 services:
   sqlserver:
@@ -12,18 +13,54 @@ services:
     volumes:
       - sqldata:/var/opt/mssql
 
+  metastore-db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: metastore
+      POSTGRES_PASSWORD: ${METASTORE_DB_PASSWORD:?.env 파일에 METASTORE_DB_PASSWORD를 넣어 주세요}
+    volumes:
+      - metastore-data:/var/lib/postgresql/data
+      - ./worker/metastore/init-hive-schema.sql:/docker-entrypoint-initdb.d/01-hive-schema.sql:ro
+
+  worker:
+    build: ./worker
+    depends_on:
+      - metastore-db
+    restart: on-failure
+    environment:
+      MAPS_NOTEBOOKS_DIR: /app/data/fabric/Development_bolyun
+      MAPS_LAKEHOUSE_ROOT: /data/lakehouse
+      MAPS_WAREHOUSE: /data/warehouse
+      MAPS_RUN_DIR: /data/runs
+      MAPS_METASTORE_JDBC_URL: jdbc:postgresql://metastore-db:5432/metastore
+      MAPS_METASTORE_USER: postgres
+      MAPS_METASTORE_PASSWORD: ${METASTORE_DB_PASSWORD}
+    volumes:
+      - ./data:/app/data:ro
+      - lakehouse:/data/lakehouse
+      - warehouse:/data/warehouse
+      - runs:/data/runs
+
   api:
     build: ./backend
     depends_on:
       - sqlserver
+      - worker
     restart: on-failure
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       ConnectionStrings__Maps: Server=sqlserver,1433;Database=maps;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True;Encrypt=False
       Database__MigrateOnStart: "true"
       Cors__Origins__0: http://localhost:5173
+      Local__WorkerUrl: http://worker:8090
+      Local__LandingRoot: /data/lakehouse/Files/landing
+      Local__PublicApiUrl: http://localhost:5080
+      Local__UploadSigningKey: ${UPLOAD_SIGNING_KEY:-}
     ports:
       - "127.0.0.1:5080:8080"
+    volumes:
+      - lakehouse:/data/lakehouse
 
   web:
     build:
@@ -37,3 +74,7 @@ services:
 
 volumes:
   sqldata:
+  metastore-data:
+  lakehouse:
+  warehouse:
+  runs:

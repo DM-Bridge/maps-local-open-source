@@ -225,6 +225,9 @@ builder.Services.AddOptions<RateLimiterOptions>().Configure<IConfiguration>((o, 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
+// 2026-12-11(금) [Azure · Fabric 없이 로컬 worker로 동작하게 하려고] Local:WorkerUrl 설정이 있으면 로컬 구현으로 바꾸는 등록 추가
+builder.Services.AddLocalWorker(builder.Configuration);
+
 var app = builder.Build();
 
 // 2026-12-09(수) [로컬 docker compose 첫 실행 때 빈 DB에 표를 만들려고] Database:MigrateOnStart가 true이고 연결 문자열이 있으면 시작할 때 마이그레이션 적용 추가
@@ -254,6 +257,8 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
+// 2026-12-11(금) [로컬 업로드 주소로 보낸 파일을 landing 폴더에 저장하려고] 업로드 받는 주소 추가
+app.MapLocalUpload();
 app.MapCompanies();
 app.MapMembers();
 app.MapBatches();

@@ -10,3 +10,4 @@ obj
 
 .env
 worker/baseline-results/
+__pycache__/

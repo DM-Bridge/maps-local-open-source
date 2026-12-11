@@ -1,4 +1,5 @@
 # 2026-12-10(목) [Spark 기준선 테스트를 Python 3.11 + JDK 17 환경에서 재현하려고] 파일 추가
+# 2026-12-11(금) [웹 백엔드가 호출하는 worker 서버를 이미지로 실행하려고] 서버와 노트북 실행기 복사, 시작 명령 추가
 # 2026-12-10(목) [Spark가 PostgreSQL 메타스토어에 연결하도록] JDBC 드라이버 추가
 FROM python:3.11-slim-bookworm
 
@@ -19,3 +20,9 @@ ENV SPARK_LOCAL_IP=127.0.0.1 \
 RUN python -c "from delta import configure_spark_with_delta_pip; from pyspark.sql import SparkSession; b = SparkSession.builder.master('local[1]').config('spark.sql.extensions', 'io.delta.sql.DeltaSparkSessionExtension').config('spark.sql.catalog.spark_catalog', 'org.apache.spark.sql.delta.catalog.DeltaCatalog'); s = configure_spark_with_delta_pip(b).getOrCreate(); print(s.range(3).count()); s.stop()"
 
 WORKDIR /work
+
+COPY server.py notebook_runner.py /app/worker/
+
+WORKDIR /app/worker
+EXPOSE 8090
+CMD ["python", "server.py"]

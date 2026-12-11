@@ -67,7 +67,8 @@ public static class SecurityStatusEndpoints
             var name = policies.Select(x => x.Policy).FirstOrDefault(x => !string.IsNullOrEmpty(x)) ?? "로그인한 누구나";
             needLogin[name] = needLogin.GetValueOrDefault(name) + 1;
         }
-        var allowed = new HashSet<string> { "/api/health", "/api/inquiries" };
+        // 2026-12-11(금) [로컬 업로드 주소는 서명된 주소로만 열리는 주소라서] 로그인 없이 열려도 되는 주소에 포함
+        var allowed = new HashSet<string> { "/api/health", "/api/inquiries", LocalUploadUrlIssuer.Route };
         if (api.Count == 0 || open.Any(x => !allowed.Contains(x))) return null;
 
         string Label(string key) => key switch
@@ -83,7 +84,7 @@ public static class SecurityStatusEndpoints
             $"로그인이 필요한 주소 {api.Count - open.Count}개, 로그인 없이 열린 주소 {open.Count}개 ({string.Join(", ", open.Distinct().Order())})",
         };
         evidence.AddRange(needLogin.OrderByDescending(x => x.Value).Select(x => $"{Label(x.Key)}: {x.Value}개"));
-        evidence.Add("로그인 없이 열린 주소는 상태 확인과 문의 접수뿐이에요");
+        evidence.Add(open.Contains(LocalUploadUrlIssuer.Route) ? "로그인 없이 열린 주소는 상태 확인, 문의 접수, 서명된 업로드 주소뿐이에요" : "로그인 없이 열린 주소는 상태 확인과 문의 접수뿐이에요");
         return new("access", "역할별 접근 제한", "관리자 · 요청사 · 조회자를 서버가 API마다 검사해요", "실행 중 검사", [.. evidence]);
     }
 
