@@ -40,7 +40,7 @@ from .dq_runner import (
 def ensure_candidate_schema(spark: Any) -> None:
     """Create the candidate schema in the Silver Lakehouse if it does not exist yet."""
     lakehouse, schema = dq_config.CANDIDATE_LAKEHOUSE_NAME, dq_config.CANDIDATE_SCHEMA
-    spark.sql(f"CREATE SCHEMA IF NOT EXISTS {lakehouse}.{schema}")
+    spark.sql(f"CREATE SCHEMA IF NOT EXISTS {lakehouse}__{schema}")
 
 
 def bronze_table_name(file_id: str) -> str:
