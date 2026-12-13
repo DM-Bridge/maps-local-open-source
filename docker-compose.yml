@@ -42,6 +42,54 @@ services:
       - warehouse:/data/warehouse
       - runs:/data/runs
 
+  ai-search-db:
+    image: pgvector/pgvector:0.8.1-pg16
+    profiles: [ai, ollama]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: maps_search
+      POSTGRES_USER: maps_search
+      POSTGRES_PASSWORD: ${MAPS_SEARCH_DB_PASSWORD:-}
+    volumes:
+      - ai-search-data:/var/lib/postgresql/data
+    networks: [ai-data]
+    healthcheck:
+      test: [CMD, pg_isready, -U, maps_search, -d, maps_search]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  ai-search:
+    build:
+      context: .
+      dockerfile: ai-search/Dockerfile
+    profiles: [ai, ollama]
+    depends_on:
+      ai-search-db:
+        condition: service_healthy
+    restart: on-failure
+    environment:
+      MAPS_SEARCH_DB_HOST: ai-search-db
+      MAPS_SEARCH_DB_NAME: maps_search
+      MAPS_SEARCH_DB_USER: maps_search
+      MAPS_SEARCH_DB_PASSWORD: ${MAPS_SEARCH_DB_PASSWORD:-}
+      MAPS_EMBEDDING_MODEL: ${MAPS_EMBEDDING_MODEL:-intfloat/multilingual-e5-small}
+      MAPS_EMBEDDING_REVISION: ${MAPS_EMBEDDING_REVISION:-614241f622f53c4eeff9890bdc4f31cfecc418b3}
+      MAPS_EMBEDDING_E5_PREFIXES: ${MAPS_EMBEDDING_E5_PREFIXES:-true}
+      HF_HOME: /models
+      HF_HUB_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      OMP_NUM_THREADS: ${MAPS_EMBEDDING_THREADS:-2}
+    volumes:
+      - embedding-models:/models
+    networks: [ai, ai-data]
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8091/health', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10m
+      retries: 5
+
   api:
     build: ./backend
     depends_on:
@@ -78,3 +126,10 @@ volumes:
   lakehouse:
   warehouse:
   runs:
+  ai-search-data:
+  embedding-models:
+
+networks:
+  ai:
+  ai-data:
+    internal: true
