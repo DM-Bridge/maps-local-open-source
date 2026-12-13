@@ -4,6 +4,8 @@ import { describeExecutionCode, executionDisplay, executionError, executionTone,
 import { canPublishMapping, reviewDeliveryKey } from '../../data/operationalMappingReview';
 import { useConfirm } from '../../components/Confirm';
 
+export type DeliveryLookupState = 'checking' | 'missing' | 'verified' | 'failed' | 'unavailable';
+
 export function MappingExecutionPanel({ batchId, targetVersion, fileId, reviewKey, deliveryRefresh, disabled, verifyReview, onWorkingChange, onPreparingChange, render }: {
   batchId: string;
   targetVersion: string;
@@ -16,7 +18,7 @@ export function MappingExecutionPanel({ batchId, targetVersion, fileId, reviewKe
   // 2026-11-27(금) [매핑엔진 실행 준비 중에는 타겟모델 엑셀과 타겟모델저장이 눌리면 안 된다는 요청]으로 실행 상태를 확인하거나 준비하는 동안을 알려 주는 콜백 추가
   onPreparingChange?: (preparing: boolean) => void;
   // 2026-11-27(금) [저장 및 실행 상태를 진행 현황처럼 한 줄 단계로 보여 달라는 요청]으로 실행 상태 문구와 단계 색을 세 번째 값으로 넘기도록 수정
-  render?: (buttons: ReactNode, log: ReactNode, status?: { text: string; tone: StatusTone; candidateReady: boolean; deliveryVerified: boolean }) => ReactNode;
+  render?: (buttons: ReactNode, log: ReactNode, status?: { text: string; tone: StatusTone; candidateReady: boolean; deliveryVerified: boolean; deliveryLookup: DeliveryLookupState }) => ReactNode;
 }) {
   const { mappingExecution, operationalMappingReview } = useDataProvider();
   const local = import.meta.env.VITE_MAPS_LOCAL === 'true';
@@ -124,7 +126,7 @@ export function MappingExecutionPanel({ batchId, targetVersion, fileId, reviewKe
     <div className="am-finish-buttons"><button type="button" className="maps-local-button dark" disabled>매핑엔진실행</button>
       <RetryIconButton disabled onClick={() => undefined} /></div>,
     <p role="status">{local ? '로컬 환경에서 매핑엔진 실행은 비활성 상태입니다.' : '매핑엔진 연결 확인 필요'}</p>,
-    { text: local ? '로컬 실행 비활성' : '매핑엔진 연결 확인 필요', tone: 'next', candidateReady: false, deliveryVerified: false },
+    { text: local ? '로컬 실행 비활성' : '매핑엔진 연결 확인 필요', tone: 'next', candidateReady: false, deliveryVerified: false, deliveryLookup: 'unavailable' },
   )}</> : null;
   const prepared = isExecutionReady(release);
   const executionRetryable = release?.executionRetryAllowed === true && Boolean(release.fabricJobId);
@@ -133,6 +135,8 @@ export function MappingExecutionPanel({ batchId, targetVersion, fileId, reviewKe
   const blocked = Boolean(release?.revokedAt || (release?.dispatchedAt && !executionRetryable && !localReplay) || (release?.completedAt && !executionRetryable) ||
     release?.preparationPending || (!prepared && release?.preparationCode && !retryable));
   const deliveryVerified = currentVerified && Boolean(release?.releaseId);
+  const deliveryLookup: DeliveryLookupState = currentVerified ? (deliveryVerified ? 'verified' : 'missing')
+    : loading || !error ? 'checking' : 'failed';
   const controlsBlocked = disabled || working || loading || !loaded || blocked || !currentVerified || !deliveryVerified;
   // A stored release is not evidence for a new delivery or an unverified request scope.
   const showCurrentRelease = !disabled && !working && !loading && currentVerified;
@@ -292,7 +296,7 @@ export function MappingExecutionPanel({ batchId, targetVersion, fileId, reviewKe
     <button type="button" className="am-finish-text-action" disabled={disabled || working || loading}
       onClick={() => { setError(''); setLoaded(false); setLoading(true); setReload(value => value + 1); }}>실행 상태 새로고침</button>
   </div>;
-  return render ? <>{render(buttons, log, { text: statusText, tone: statusTone, candidateReady: !local && candidateReady, deliveryVerified })}</> : <>{buttons}{log}</>;
+  return render ? <>{render(buttons, log, { text: statusText, tone: statusTone, candidateReady: !local && candidateReady, deliveryVerified, deliveryLookup })}</> : <>{buttons}{log}</>;
 }
 
 export function RetryIconButton({ disabled, onClick }: { disabled: boolean; onClick: () => void }) {
