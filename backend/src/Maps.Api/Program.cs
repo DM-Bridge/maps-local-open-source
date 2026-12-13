@@ -38,12 +38,24 @@ else if (builder.Environment.IsDevelopment() && builder.Configuration.GetValue("
     builder.Services.AddAuthentication(DevAuthHandler.SchemeName).AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, DevAuthHandler>(DevAuthHandler.SchemeName, null);
 else
     throw new InvalidOperationException("Entra:TenantId · Entra:ClientId 가 설정되지 않았어요. 개발용 로그인은 Development 환경에서만 쓸 수 있어요.");
+var localMapping = LocalMappingJobs.Enabled(builder.Configuration);
+if (localMapping)
+    builder.Services.AddAuthentication().AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, LocalMappingWorkerAuth>(LocalMappingJobs.Scheme, null);
 builder.Services.AddAuthorizationBuilder()
     .AddPolicy(Policies.AdminOnly, p => p.RequireRole(Roles.Admin))
     .AddPolicy(Policies.AdminOrViewer, p => p.RequireRole(Roles.Admin, Roles.Viewer))
     .AddPolicy(Policies.RequesterOnly, p => p.RequireRole(Roles.Requester))
-    .AddPolicy(MappingExecutionEndpoints.ServicePolicy, p => p.RequireAuthenticatedUser()
-        .RequireAssertion(context => MappingExecutionEndpoints.IsService(context.User, builder.Configuration)));
+    .AddPolicy(MappingExecutionEndpoints.ServicePolicy, p =>
+    {
+        p.RequireAuthenticatedUser();
+        if (localMapping) p.AddAuthenticationSchemes(LocalMappingJobs.Scheme);
+        else p.RequireAssertion(context => MappingExecutionEndpoints.IsService(context.User, builder.Configuration));
+    });
+builder.Services.AddHttpClient("local-mapping-worker", client =>
+{
+    client.BaseAddress = new Uri(LocalMappingJobs.WorkerUrl);
+    client.Timeout = TimeSpan.FromSeconds(10);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false });
 builder.Services.AddHttpClient("mapping-fabric", client => client.BaseAddress = new Uri("https://api.fabric.microsoft.com/"))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 

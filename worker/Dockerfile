@@ -21,7 +21,7 @@ RUN python -c "from delta import configure_spark_with_delta_pip; from pyspark.sq
 
 WORKDIR /work
 
-COPY server.py notebook_runner.py /app/worker/
+COPY server.py notebook_runner.py mapping_runner.py /app/worker/
 
 WORKDIR /app/worker
 EXPOSE 8090

@@ -134,7 +134,7 @@ def apply_parameters(source: str, params: dict[str, str]) -> str:
     return "".join(lines)
 
 
-def build_spark(warehouse: Path):
+def build_spark(warehouse: Path, driver_memory: str | None = None):
     os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
     os.environ.setdefault("PYSPARK_DRIVER_PYTHON", sys.executable)
     from delta import configure_spark_with_delta_pip
@@ -150,6 +150,8 @@ def build_spark(warehouse: Path):
         .config("spark.ui.enabled", "false")
         .config("spark.ui.showConsoleProgress", "false")
     )
+    if driver_memory:
+        builder = builder.config("spark.driver.memory", driver_memory)
     jdbc_url = os.environ.get("MAPS_METASTORE_JDBC_URL")
     if jdbc_url:
         builder = (

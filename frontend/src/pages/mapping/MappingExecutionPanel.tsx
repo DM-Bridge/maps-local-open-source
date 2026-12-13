@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useDataProvider } from '../../data/DataProviderContext';
-import { describeExecutionCode, executionDisplay, executionError, executionTone, isCandidateReady, isExecutionReady, type MappingExecutionRelease, type StatusTone } from '../../data/mappingExecution';
+import { describeExecutionCode, executionDisplay, executionError, executionTone, isCandidateReady, isExecutionReady, type LocalMappingResult, type MappingExecutionRelease, type StatusTone } from '../../data/mappingExecution';
 import { canPublishMapping, reviewDeliveryKey } from '../../data/operationalMappingReview';
 import { useConfirm } from '../../components/Confirm';
 
@@ -18,11 +18,15 @@ export function MappingExecutionPanel({ batchId, targetVersion, fileId, reviewKe
   // 2026-11-27(금) [저장 및 실행 상태를 진행 현황처럼 한 줄 단계로 보여 달라는 요청]으로 실행 상태 문구와 단계 색을 세 번째 값으로 넘기도록 수정
   render?: (buttons: ReactNode, log: ReactNode, status?: { text: string; tone: StatusTone; candidateReady: boolean; deliveryVerified: boolean }) => ReactNode;
 }) {
-  const { mappingExecution: api, operationalMappingReview } = useDataProvider();
+  const { mappingExecution, operationalMappingReview } = useDataProvider();
+  const local = import.meta.env.VITE_MAPS_LOCAL === 'true';
+  const api = local && import.meta.env.VITE_MAPS_LOCAL_MAPPING !== 'true' ? undefined : mappingExecution;
   const confirm = useConfirm();
   const [release, setRelease] = useState<MappingExecutionRelease>();
+  const [result, setResult] = useState<LocalMappingResult>();
+  const [resultError, setResultError] = useState('');
   const [loaded, setLoaded] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Boolean(api));
   const [working, setWorking] = useState(false);
   const [progress, setProgress] = useState('');
   useEffect(() => {
@@ -102,16 +106,31 @@ export function MappingExecutionPanel({ batchId, targetVersion, fileId, reviewKe
     return () => { controller.abort(); window.clearTimeout(next); };
   }, [api, batchId, releaseId, polling, disabled, working, verifiedKey, requestKey, fileId]);
 
+  const candidateReady = currentVerified && !working && isCandidateReady(release);
+  useEffect(() => {
+    setResult(undefined);
+    setResultError('');
+    if (!api || !local || !candidateReady || !releaseId) return;
+    const controller = new AbortController();
+    void api.localResult(batchId, releaseId, controller.signal).then(value => {
+      if (!controller.signal.aborted) setResult(value);
+    }).catch(error => {
+      if (!controller.signal.aborted) setResultError(executionError(error));
+    });
+    return () => controller.abort();
+  }, [api, batchId, candidateReady, local, releaseId, requestKey]);
+
   if (!api) return render ? <>{render(
     <div className="am-finish-buttons"><button type="button" className="maps-local-button dark" disabled>매핑엔진실행</button>
       <RetryIconButton disabled onClick={() => undefined} /></div>,
-    <p role="status">매핑엔진 연결 확인 필요</p>,
-    { text: '매핑엔진 연결 확인 필요', tone: 'next', candidateReady: false, deliveryVerified: false },
+    <p role="status">{local ? '로컬 환경에서 매핑엔진 실행은 비활성 상태입니다.' : '매핑엔진 연결 확인 필요'}</p>,
+    { text: local ? '로컬 실행 비활성' : '매핑엔진 연결 확인 필요', tone: 'next', candidateReady: false, deliveryVerified: false },
   )}</> : null;
   const prepared = isExecutionReady(release);
   const executionRetryable = release?.executionRetryAllowed === true && Boolean(release.fabricJobId);
-  const retryable = executionRetryable || (!prepared && release?.preparationRetryAllowed === true);
-  const blocked = Boolean(release?.revokedAt || (release?.dispatchedAt && !executionRetryable) || (release?.completedAt && !executionRetryable) ||
+  const localReplay = local && release?.dispatchReplayAllowed === true;
+  const retryable = localReplay || executionRetryable || (!prepared && release?.preparationRetryAllowed === true);
+  const blocked = Boolean(release?.revokedAt || (release?.dispatchedAt && !executionRetryable && !localReplay) || (release?.completedAt && !executionRetryable) ||
     release?.preparationPending || (!prepared && release?.preparationCode && !retryable));
   const deliveryVerified = currentVerified && Boolean(release?.releaseId);
   const controlsBlocked = disabled || working || loading || !loaded || blocked || !currentVerified || !deliveryVerified;
@@ -140,6 +159,17 @@ export function MappingExecutionPanel({ batchId, targetVersion, fileId, reviewKe
       setRelease(latest);
       if (!latest || latest.releaseId !== release?.releaseId) {
         setError('현재 판본의 저장 이력이 변경됐어요. 타겟모델저장과 실행 상태를 다시 확인해 주세요.');
+        return;
+      }
+      if (localReplay) {
+        if (latest.dispatchReplayAllowed !== true) {
+          setError('로컬 실행의 접수 상태가 변경됐어요. 현재 상태를 확인해 주세요.');
+          return;
+        }
+        if (!(await confirm({ title: '같은 매핑 실행 요청을 다시 연결할까요?',
+          message: '이미 접수된 작업은 저장된 실행 번호로 이어집니다.', confirmLabel: '계속' }))) return;
+        await api.transition(batchId, latest.releaseId, 'start');
+        setRelease(await api.read(batchId, latest.releaseId, undefined, fileId));
         return;
       }
       if (executionRetryable) {
@@ -241,6 +271,7 @@ export function MappingExecutionPanel({ batchId, targetVersion, fileId, reviewKe
   const statusText = working ? progress || '매핑 실행 요청을 처리하는 중…'
     : disabled ? '타겟·매핑 처리 완료 후 실행 상태를 확인해요.'
     : loading || (loaded && !currentVerified) ? '현재 실행 릴리스와 입력 판본을 확인하는 중…'
+    : local && candidateReady ? '매핑엔진 완료 · 변환 결과 저장 완료'
     : currentVerified ? display.text : '실행 상태 조회가 필요해요.';
   const statusTone: StatusTone = working || loading ? 'run' : disabled || !currentVerified ? 'next' : executionTone(release);
   const log = <div aria-label="매핑엔진 실행 상태" aria-live="polite" aria-busy={disabled || working || loading || (loaded && !currentVerified)}>
@@ -249,17 +280,19 @@ export function MappingExecutionPanel({ batchId, targetVersion, fileId, reviewKe
       {codes.length > 0 && <p role="alert">{codes.map(describeExecutionCode).join(' · ')}</p>}
       {release?.releaseId && <p>실행 릴리스 ID: {release.releaseId}</p>}
       {release?.mappingRunId && <p>매핑 실행 ID: {release.mappingRunId}</p>}
-      {release?.fabricJobId && <p>{executionRetryable ? '이전 Fabric 실행 작업 ID' : retryable ? '이전 Fabric 준비 작업 ID' : 'Fabric 작업 ID'}: {release.fabricJobId}</p>}
-      {release?.fabricStatus && <p>Fabric 상태: {release.fabricStatus}</p>}
+      {release?.fabricJobId && <p>{local ? '로컬 Worker 작업 ID' : executionRetryable ? '이전 Fabric 실행 작업 ID' : retryable ? '이전 Fabric 준비 작업 ID' : 'Fabric 작업 ID'}: {release.fabricJobId}</p>}
+      {release?.fabricStatus && <p>{local ? '로컬 Worker' : 'Fabric'} 상태: {release.fabricStatus}</p>}
       {release?.joinBaseRows != null && release.joinOutputRows != null &&
         <p>기준 원본 {release.joinBaseRows.toLocaleString()}행 · JOIN 결과 {release.joinOutputRows.toLocaleString()}행 ·
           제외 {(release.joinBaseRows - release.joinOutputRows).toLocaleString()}행</p>}
     </>}
+    {candidateReady && result?.releaseId === releaseId && result && <p>Silver 입력 {result.inputCount}행 · 변환 저장 {result.details.candidate_write_count}행 · 격리 {result.quarantineCount}행</p>}
+    {candidateReady && resultError && <p role="alert">변환 결과 조회에 실패했어요. {resultError}</p>}
     {!disabled && error && <p role="alert">{error}</p>}
     <button type="button" className="am-finish-text-action" disabled={disabled || working || loading}
       onClick={() => { setError(''); setLoaded(false); setLoading(true); setReload(value => value + 1); }}>실행 상태 새로고침</button>
   </div>;
-  return render ? <>{render(buttons, log, { text: statusText, tone: statusTone, candidateReady: currentVerified && !working && isCandidateReady(release), deliveryVerified })}</> : <>{buttons}{log}</>;
+  return render ? <>{render(buttons, log, { text: statusText, tone: statusTone, candidateReady: !local && candidateReady, deliveryVerified })}</> : <>{buttons}{log}</>;
 }
 
 export function RetryIconButton({ disabled, onClick }: { disabled: boolean; onClick: () => void }) {

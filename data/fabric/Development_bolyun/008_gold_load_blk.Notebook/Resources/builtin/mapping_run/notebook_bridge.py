@@ -11,7 +11,7 @@ from .backend_authorization import BackendSqlAuthorizationProvider, notebook_cli
 from .column_mapping_delivery import DeliveryError
 from .execution_intake import OneLakeDeliveryReader, prepare_join_release, prepare_release
 from .gold_load import GoldLoadPipeline
-from .mapping_catalog import FabricTypeProfileCatalog
+from .mapping_catalog import FabricTypeProfileCatalog, read_snapshot
 from .mapping_contracts import ExecutionRequest, build_authorization_provider
 from .mapping_pipeline import MappingExecutionPipeline
 from .release_package_builder import PackageBuildError
@@ -110,13 +110,13 @@ def run_gold_load_job(spark, notebookutils, *, request_json: str, mapping_run_id
     return {**result, "customer_id": claimed["customerId"], "batch_id": request.batch_id}
 
 
-def _prepare_payload(spark, root: str, supplied: dict, payload: dict) -> dict:
+def _prepare_payload(spark, root: str, supplied: dict, payload: dict, local_reader=None) -> dict:
     try:
         request = ExecutionRequest.from_mapping(payload["request"])
         if payload["request"] != supplied:
             raise DeliveryError("release_request_mismatch")
         profiles = FabricTypeProfileCatalog(spark)
-        reader = OneLakeDeliveryReader(spark, root)
+        reader = local_reader or OneLakeDeliveryReader(spark, root)
         if "multiSource" in payload["delivery"]:
             def bind(plan, pins):
                 frame, _, _ = bound_join(spark, profiles, plan, pins)
@@ -125,7 +125,10 @@ def _prepare_payload(spark, root: str, supplied: dict, payload: dict) -> dict:
             result = prepare_join_release(payload, reader.read_bytes, bind)
         else:
             silver = PinnedSilverCatalog(spark, request, payload["silver"])
-            columns = silver.verify_readable_columns()
+            columns = (read_snapshot(spark, silver.verify()).columns if local_reader is not None
+                       else silver.verify_readable_columns())
+            if local_reader is not None and not {config.FILE_ID_COLUMN, config.BATCH_ID_COLUMN, config.DQ_RUN_ID_COLUMN} <= set(columns):
+                raise DeliveryError("silver_lineage_columns_missing")
             profile = profiles.get_profile_sha256(request.file_id, request.batch_id, request.source_schema_id)
             result = prepare_release(payload, reader.read_bytes, profile, columns)
     except DeliveryError as exc:
@@ -159,6 +162,13 @@ def run_job(spark, notebookutils, *, request_json: str, authorization_mode: str,
         client.call("preparation", result)
         return {"status": "BLOCKED", "blockers": result["blockers"]} if "blockers" in result else {"status": "PREPARED"}
 
+    return run_authorized_mapping(spark, client, root, supplied, pipeline_run_id=pipeline_run_id)
+
+
+def run_authorized_mapping(spark, client, root, supplied, *, pipeline_run_id, local_reader=None):
+    request = ExecutionRequest.from_mapping(supplied)
+    release_id = request.mapping_release_id
+
     claim_id = str(uuid4())
     claimed = client.call("claim", {"claimId": claim_id, "request": supplied})
     dispatch_id = _require_dispatch_id(claimed)
@@ -174,7 +184,8 @@ def run_job(spark, notebookutils, *, request_json: str, authorization_mode: str,
                     or preparation.get("releaseId") != release_id):
                 raise DeliveryError("release_request_mismatch")
             # The same claimed pipeline run prepares the package before requesting write authorization.
-            prepared = _prepare_payload(spark, root, supplied, preparation)
+            prepared = (_prepare_payload(spark, root, supplied, preparation) if local_reader is None
+                        else _prepare_payload(spark, root, supplied, preparation, local_reader))
             if client.call("preparation", {**prepared, **identity}) is not None:
                 raise errors.GateError(errors.AUTHORIZATION_UNAVAILABLE,
                                        "invalid preparation acknowledgement", stage=config.STAGE_GATE)
@@ -182,7 +193,8 @@ def run_job(spark, notebookutils, *, request_json: str, authorization_mode: str,
                 raise errors.GateError(errors.EXECUTION_NOT_PERMITTED,
                                        "release preparation blocked execution", stage=config.STAGE_GATE)
         silver = PinnedSilverCatalog(spark, request, claimed["silver"])
-        silver.verify_readable_columns()
+        if local_reader is None:
+            silver.verify_readable_columns()
         profiles = FabricTypeProfileCatalog(spark)
 
         def check_current():
@@ -193,10 +205,13 @@ def run_job(spark, notebookutils, *, request_json: str, authorization_mode: str,
                                        stage=config.STAGE_GATE)
 
         sql = BackendSqlAuthorizationProvider(client, dispatch_id=dispatch_id, claim_id=claim_id,
-                                              root=root, customer_id=claimed["customerId"], check_current=check_current)
+                                              root=root, customer_id=claimed["customerId"], check_current=check_current,
+                                              **({"local": True} if local_reader is not None else {}))
         provider = build_authorization_provider("SQL", sql_provider=sql)
         result = MappingExecutionPipeline(spark, authorization_provider=provider, snapshot_catalog=silver,
-                                          type_profile_catalog=profiles).run(
+                                          type_profile_catalog=profiles,
+                                          **({"package_reader": local_reader, "project_silver_columns": True}
+                                             if local_reader is not None else {})).run(
             claimed["request"], pipeline_run_id=pipeline_run_id)
     except Exception as exc:
         code = exc.code if isinstance(exc, errors.MappingError) else "mapping_execution_unavailable"

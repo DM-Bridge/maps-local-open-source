@@ -268,18 +268,22 @@ class SplitTestCase(unittest.TestCase):
         self.provider = Provider(self.sha)
 
     # --- the two buttons
-    def map_run(self, rows=ROWS, key="key-1"):
+    def map_run(self, rows=ROWS, key="key-1", project_columns=False):
         columns = ["__maps_meta_record_id", "cust_no", "recv_no", "recv_at", "name",
                    "__maps_meta_file_id", "__maps_meta_batch_id", "__maps_dq_run_id"]
         silver = literal_frame(self.spark, [(*row, "in-001", "batch-001", "dq-001") for row in rows],
                                StructType([StructField(c, StringType()) for c in columns]))
+        schema_columns = ("cust_no", "recv_no", "recv_at", "name")
+        if project_columns:
+            silver = silver.withColumn("unmapped_note", F.concat(F.lit("original-"), F.col(config.RECORD_ID_COLUMN)))
+            schema_columns += ("unmapped_note",)
         flow = pipeline_module.MappingExecutionPipeline(
             self.store, authorization_provider=self.provider,
             snapshot_catalog=fixtures.FakeSnapshots(fixtures.snapshot(row_count=len(rows))),
             schema_catalog=fixtures.FakeSchemas(fixtures.schema(
-                column_names=("cust_no", "recv_no", "recv_at", "name"))),
+                column_names=schema_columns)),
             dq_catalog=fixtures.FakeDq(fixtures.dq_run()), type_profile_catalog=TypeProfiles(),
-            package_reader=Reader(self.text))
+            package_reader=Reader(self.text), project_silver_columns=project_columns)
         with mock.patch.object(pipeline_module, "read_snapshot", return_value=silver):
             return flow.run(self.request(key), pipeline_run_id="pl-map")
 
@@ -308,6 +312,15 @@ class SplitTestCase(unittest.TestCase):
 
 
 class MappingOnlyTests(SplitTestCase):
+    def test_projected_silver_keeps_unmapped_fields_on_quarantined_records(self):
+        result = self.map_run(project_columns=True)
+        self.assertEqual(result["status"], config.STATUS_CANDIDATE_READY_WITH_QUARANTINE)
+        quarantine = self.store.rows(config.GOLD_QUARANTINE_TABLE)
+        self.assertEqual(len(quarantine), 7)
+        for row in quarantine:
+            payload = json.loads(row["source_row_json"])
+            self.assertEqual(payload["unmapped_note"], "original-" + row["source_record_id"])
+
     def test_mapping_stores_candidates_and_quarantine_and_never_touches_gold(self):
         result = self.map_run()
         self.assertEqual(result["status"], config.STATUS_CANDIDATE_READY_WITH_QUARANTINE)

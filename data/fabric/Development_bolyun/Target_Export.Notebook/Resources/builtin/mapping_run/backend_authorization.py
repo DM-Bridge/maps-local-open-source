@@ -10,7 +10,7 @@ from dataclasses import fields
 from typing import Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID
 
 from . import mapping_config as config
@@ -21,6 +21,7 @@ from .mapping_gates import check_authorization
 _HASH = re.compile(r"[a-f0-9]{64}")
 _ROOT = re.compile(r"abfss://[a-f0-9-]{36}@onelake\.dfs\.fabric\.microsoft\.com/[a-f0-9-]{36}/Files/pipeline")
 _MAX_RESPONSE = 1024 * 1024
+LOCAL_DELIVERY_URI = "file:///data/ai-results/delivery"
 _LOG = logging.getLogger(__name__)
 _LOG_ACTIONS = frozenset({"preparation", "claim", "authorization", "completion",
                           "gold-load/claim", "gold-load/authorization", "gold-load/completion"})
@@ -46,16 +47,18 @@ class _RetryableCompletionError(errors.GateError):
 
 
 class BackendExecutionClient:
-    def __init__(self, base_url: str, token: Callable[[], str], batch_id: str, release_id: str):
+    def __init__(self, base_url: str, token: Callable[[], str], batch_id: str, release_id: str, *, local=False):
         base = urlsplit(base_url)
-        if (base.scheme != "https" or not base.hostname or base.username or base.password
+        if ((base_url != "http://api:8080" if local else base.scheme != "https")
+                or not base.hostname or base.username or base.password
                 or base.path not in ("", "/") or base.query or base.fragment):
             raise ValueError("invalid execution authority URL configuration")
         if any(str(UUID(value)) != value or UUID(value).int == 0 for value in (batch_id, release_id)):
             raise ValueError("invalid execution scope identifier")
         self._url = f"{base.scheme}://{base.netloc}/api/internal/mapping-execution/{batch_id}/{release_id}"
         self._token = token
-        self._http = build_opener(_NoRedirect())
+        self._http = build_opener(_NoRedirect(), ProxyHandler({})) if local else build_opener(_NoRedirect())
+        self._timeout = 180 if local else None
 
     def call(self, action: str, body: dict | None = None) -> dict | None:
         # Never retry claim, preparation, authorization, or any Gold action here.
@@ -69,7 +72,7 @@ class BackendExecutionClient:
         raise AssertionError("unreachable completion retry")
 
     def _call_once(self, action: str, body: dict | None = None) -> dict | None:
-        timeout = None
+        timeout = self._timeout
         method = "GET" if body is None else "POST"
         log_action = action if action in _LOG_ACTIONS else "unknown"
         started = time.monotonic()
@@ -127,11 +130,11 @@ class BackendSqlAuthorizationProvider:
 
     def __init__(self, client: BackendExecutionClient, *, dispatch_id: str, claim_id: str,
                  root: str, customer_id: str, check_current: Callable[[], object],
-                 action: str = "authorization", extra_identity: dict | None = None):
+                 action: str = "authorization", extra_identity: dict | None = None, local=False):
         self._client = client
         self._identity = {"dispatchId": dispatch_id, "claimId": claim_id, **(extra_identity or {})}
         self._action = action
-        self._root = delivery_root(root)
+        self._root = LOCAL_DELIVERY_URI if local and root == LOCAL_DELIVERY_URI else delivery_root(root)
         if str(UUID(customer_id)) != customer_id or UUID(customer_id).int == 0:
             raise ValueError("invalid execution customer identifier")
         self._customer_id = customer_id

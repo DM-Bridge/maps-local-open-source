@@ -138,11 +138,13 @@ test('mapping delivery actions precede the shared log without changing the execu
 });
 
 // 2026-11-27(금) [매핑엔진 실행이 성공하면 골드 적재로 가는 버튼이 나와야 한다는 요청]으로 버튼 노출 조건 시험 추가
-test('Gold 후보가 준비되면 AI 매핑 화면에 골드 테이블 적재하러 가기 버튼이 나온다', () => {
+test('Fabric exposes Gold navigation after candidate verification; local execution reads its saved result', () => {
   const panel = readFileSync(new URL('../src/pages/mapping/MappingLedgerReviewPanel.tsx', import.meta.url), 'utf8');
   const exec = readFileSync(new URL('../src/pages/mapping/MappingExecutionPanel.tsx', import.meta.url), 'utf8');
   assert.match(panel, /executionStatus\?\.candidateReady && [\s\S]*?: ROUTES\.gold\}>골드 테이블 적재하러 가기/);
-  assert.match(exec, /candidateReady: currentVerified && !working && isCandidateReady\(release\)/);
+  assert.match(exec, /const candidateReady = currentVerified && !working && isCandidateReady\(release\)/);
+  assert.match(exec, /candidateReady: !local && candidateReady/);
+  assert.match(exec, /api\.localResult\(batchId, releaseId, controller\.signal\)/);
   assert.equal(isCandidateReady({ completedAt: 'x', executionStatus: 'CANDIDATE_READY' }), true);
   assert.equal(isCandidateReady({ completedAt: 'x', executionStatus: 'CANDIDATE_READY_WITH_QUARANTINE' }), true);
   assert.equal(isCandidateReady({ completedAt: 'x', executionStatus: 'RUNNING' }), false);

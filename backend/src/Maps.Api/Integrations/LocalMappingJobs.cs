@@ -1,0 +1,101 @@
+using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Encodings.Web;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.Extensions.Options;
+
+namespace Maps.Api.Integrations;
+
+public interface IMappingJobs
+{
+    Task<string> StartExecutionAsync(Dictionary<string, string> request, Guid dispatchId, CancellationToken ct);
+    Task<string?> ReadStatusAsync(Guid job, CancellationToken ct, bool preparation = false);
+}
+
+internal sealed class LocalMappingJobs(HttpClient http, IConfiguration settings) : IMappingJobs
+{
+    internal const string Scheme = "LocalMappingWorker";
+    internal const string WorkerUrl = "http://worker:8090";
+
+    internal static bool Enabled(IConfiguration settings) => settings.GetValue<bool>("MappingExecution:LocalEnabled") &&
+        settings.GetValue<bool>("MappingExecution:Enabled") && settings["Local:WorkerUrl"] == WorkerUrl && LocalAiStorage.Configured(settings);
+
+    internal static IMappingJobs? Select(IHttpClientFactory http, IConfiguration settings) =>
+        string.IsNullOrWhiteSpace(settings["Local:WorkerUrl"]) ? FabricMappingJobs.Create(http, settings) :
+        Enabled(settings) ? new LocalMappingJobs(http.CreateClient("local-mapping-worker"), settings) : null;
+
+    internal static string? ReadToken(IConfiguration settings, bool create = false)
+    {
+        if (!Enabled(settings)) return null;
+        var path = Path.Combine(settings["Local:AiResultsRoot"]!, "mapping-worker-token");
+        if (create && !File.Exists(path))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var temporary = $"{path}.{Guid.NewGuid():N}";
+            try
+            {
+                var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                using (var file = new FileStream(temporary, options))
+                {
+                    file.Write(Encoding.ASCII.GetBytes(Convert.ToHexString(RandomNumberGenerator.GetBytes(32))));
+                }
+                try { File.Move(temporary, path); }
+                catch (IOException) when (File.Exists(path)) { }
+            }
+            finally { File.Delete(temporary); }
+        }
+        return File.Exists(path) && new FileInfo(path).Length == 64 ? File.ReadAllText(path, Encoding.ASCII) : null;
+    }
+
+    HttpRequestMessage Request(HttpMethod method, string path)
+    {
+        var token = ReadToken(settings, create: method == HttpMethod.Post) ?? throw new InvalidOperationException("Missing local mapping credential.");
+        var request = new HttpRequestMessage(method, path);
+        request.Headers.Authorization = new("Bearer", token);
+        return request;
+    }
+
+    public async Task<string> StartExecutionAsync(Dictionary<string, string> request, Guid dispatchId, CancellationToken ct)
+    {
+        using var message = Request(HttpMethod.Post, $"/mapping/runs/{dispatchId:D}");
+        message.Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(request), Encoding.UTF8, "application/json");
+        using var response = await http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+        var job = await response.Content.ReadFromJsonAsync<WorkerJob>(cancellationToken: ct);
+        return job is not null && Guid.TryParseExact(job.RunId, "D", out var id) && id == dispatchId
+            ? id.ToString("D") : throw new InvalidOperationException("Invalid local mapping job response.");
+    }
+
+    public async Task<string?> ReadStatusAsync(Guid job, CancellationToken ct, bool preparation = false)
+    {
+        if (preparation) return null;
+        using var message = Request(HttpMethod.Get, $"/mapping/runs/{job:D}");
+        using var response = await http.SendAsync(message, ct);
+        if (!response.IsSuccessStatusCode) return null;
+        return (await response.Content.ReadFromJsonAsync<WorkerJob>(cancellationToken: ct))?.Status switch
+        {
+            "queued" => "NotStarted", "running" => "InProgress", "succeeded" => "Completed", "failed" => "Failed", _ => null,
+        };
+    }
+
+    sealed record WorkerJob(string RunId, string? Status);
+}
+
+internal sealed class LocalMappingWorkerAuth(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger,
+    UrlEncoder encoder, IConfiguration settings) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+{
+    protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+    {
+        var supplied = Request.Headers.Authorization.ToString();
+        if (!Request.Path.StartsWithSegments("/api/internal/mapping-execution") ||
+            Request.Path.Value?.Contains("/gold-load", StringComparison.OrdinalIgnoreCase) != false || supplied.Length != 71 ||
+            !supplied.StartsWith("Bearer ", StringComparison.Ordinal) || LocalMappingJobs.ReadToken(settings) is not { } token ||
+            !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(supplied[7..]), Encoding.ASCII.GetBytes(token)))
+            return Task.FromResult(AuthenticateResult.NoResult());
+        var identity = new ClaimsIdentity([new Claim(ClaimTypes.Name, "local-mapping-worker")], LocalMappingJobs.Scheme);
+        return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), LocalMappingJobs.Scheme)));
+    }
+}

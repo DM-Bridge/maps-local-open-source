@@ -36,11 +36,15 @@ services:
       MAPS_METASTORE_JDBC_URL: jdbc:postgresql://metastore-db:5432/metastore
       MAPS_METASTORE_USER: postgres
       MAPS_METASTORE_PASSWORD: ${METASTORE_DB_PASSWORD}
+      MAPS_QUERY_DRIVER_MEMORY: ${MAPS_QUERY_DRIVER_MEMORY:-512m}
+      MAPS_LOCAL_MAPPING_ENABLED: ${MAPS_LOCAL_MAPPING_ENABLED:-true}
+      PYTHONPATH: /app/data/src
     volumes:
       - ./data:/app/data:ro
       - lakehouse:/data/lakehouse
       - warehouse:/data/warehouse
       - runs:/data/runs
+      - ai-results:/data/ai-results:ro
 
   ollama:
     image: ${MAPS_OLLAMA_IMAGE:-ollama/ollama:0.40.22}
@@ -158,6 +162,11 @@ services:
       MappingResultStore__AllowWrites: "true"
       Stage12PhysicalReview__AllowWrites: "true"
       Stage12TargetDelivery__AllowWrites: "true"
+      MappingExecution__Enabled: ${MAPS_LOCAL_MAPPING_ENABLED:-true}
+      MappingExecution__LocalEnabled: ${MAPS_LOCAL_MAPPING_ENABLED:-true}
+      MappingExecution__AllowPackageWrites: ${MAPS_LOCAL_MAPPING_ENABLED:-true}
+      MappingExecution__TargetIdentityPolicy: target-decision-fingerprint-v1
+      MappingExecution__MultiSourceEnabled: "false"
     ports:
       - "127.0.0.1:5080:8080"
     volumes:
@@ -172,6 +181,7 @@ services:
         VITE_API_BASE_URL: http://localhost:5080
         VITE_MAPS_LOCAL: "true"
         VITE_MAPS_AI_PROVIDER: ${MAPS_AI_PROVIDER:-openai}
+        VITE_MAPS_LOCAL_MAPPING: ${MAPS_LOCAL_MAPPING_ENABLED:-true}
     depends_on:
       - api
     ports:

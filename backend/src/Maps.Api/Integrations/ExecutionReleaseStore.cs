@@ -118,6 +118,13 @@ public sealed class ExecutionPackageStore(IJsonObjectStore writer, IJsonObjectRe
     public static ExecutionPackageStore? Create(IConfiguration settings)
     {
         if (!settings.GetValue<bool>("MappingExecution:AllowPackageWrites")) return null;
+        if (!string.IsNullOrWhiteSpace(settings["Local:WorkerUrl"]))
+        {
+            if (!LocalMappingJobs.Enabled(settings)) return null;
+            var directory = Path.Combine(settings["Local:AiResultsRoot"]!, "delivery");
+            var local = new LocalJsonObjectStore(directory);
+            return new(local, local, new UriBuilder(Uri.UriSchemeFile, "", -1, Path.GetFullPath(directory)).Uri.AbsoluteUri.TrimEnd('/'));
+        }
         var location = Stage12PhysicalReviewStore.ResolveOneLakeLocation(settings);
         if (location is null || !location.Prefix.EndsWith("/Files/pipeline", StringComparison.Ordinal) ||
             location.Prefix.Split('/').Any(p => p is "." or "..")) return null;
