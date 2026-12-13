@@ -5,6 +5,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Maps.Api.Auth;
+using Maps.Api.Data;
+using Microsoft.EntityFrameworkCore;
 
 namespace Maps.Api.Endpoints;
 
@@ -20,10 +22,20 @@ internal sealed class OpenAiResponsesProvider(OpenAiBudget budget, LocalAiRecomm
     internal static bool Enabled(IConfiguration settings) => settings.GetValue<bool>("Ai:OpenAiExternalEnabled") &&
         !string.IsNullOrWhiteSpace(settings["Ai:OpenAiApiKey"]);
 
-    internal static bool IsAllowed(HttpContext context, IConfiguration settings) => Enabled(settings) &&
-        context.User.IsInRole(Roles.Admin) && context.Items[typeof(OpenAiResponsesProvider)] is Guid batch &&
-        (settings["Ai:OpenAiAllowedBatches"] ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .Any(item => Guid.TryParseExact(item, "D", out var approved) && approved == batch);
+    internal static bool IsAllowed(HttpContext context, IConfiguration settings)
+    {
+        if (!Enabled(settings) || !context.User.Identities.Any(identity => identity.IsAuthenticated) ||
+            !context.User.IsInRole(Roles.Admin) ||
+            context.Items[typeof(OpenAiResponsesProvider)] is not Guid batch || batch == Guid.Empty)
+            return false;
+
+        var configured = settings["Ai:OpenAiAllowedBatches"];
+        // An empty list allows server-bound batches; a configured list remains an additional restriction.
+        if (string.IsNullOrWhiteSpace(configured)) return true;
+        var approved = configured.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        return approved.Length > 0 && approved.All(item => Guid.TryParseExact(item, "D", out var id) && id != Guid.Empty) &&
+            approved.Any(item => Guid.ParseExact(item, "D") == batch);
+    }
 
     internal static bool IsPrivate(string? value) => AgentQuestionPrivacy.ContainsIdentifier(value) ||
         !string.IsNullOrEmpty(value) && SensitiveText.IsMatch(value);
@@ -32,6 +44,7 @@ internal sealed class OpenAiResponsesProvider(OpenAiBudget budget, LocalAiRecomm
         bool json, Func<string, bool>? validateCache)
     {
         if (!IsAllowed(context, settings)) throw new AzureEvidenceUnavailableException();
+        var batch = (Guid)context.Items[typeof(OpenAiResponsesProvider)]!;
         var model = settings["Ai:OpenAiModel"] ?? "gpt-6-luna";
         var rate = model switch
         {
@@ -44,6 +57,11 @@ internal sealed class OpenAiResponsesProvider(OpenAiBudget budget, LocalAiRecomm
         var ct = timeout.Token;
         try
         {
+            var db = context.RequestServices.GetService<MapsDbContext>();
+            if (db is null || !await db.Batches.AsNoTracking().AnyAsync(row => row.Id == batch &&
+                row.FinishedAt == null && row.RejectedAt == null, ct))
+                throw new AzureEvidenceUnavailableException();
+
             var input = messages.Select(message => AiChatCompletion.FormatMessage(message, external: true))
                 .Select(message => new { role = message.Role, content = message.Content }).ToArray();
             // Bytes plus framing overestimate the input tokens and reserve spend before dispatch.
@@ -56,7 +74,7 @@ internal sealed class OpenAiResponsesProvider(OpenAiBudget budget, LocalAiRecomm
                 LocalAiRecommendationCache.ScopeFor(context) is { } scope
                 ? Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
                 {
-                    provider = "openai", model, revision = settings["Ai:OpenAiModelEdition"], input, maximumOutput, scope,
+                    provider = "openai", model, revision = settings["Ai:OpenAiModelEdition"], input, maximumOutput, batch, scope,
                     embedding = settings["Ai:EmbeddingEdition"],
                 }))) : null;
 

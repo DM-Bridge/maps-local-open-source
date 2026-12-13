@@ -3,6 +3,9 @@ using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Json;
 using Maps.Api.Auth;
+using Maps.Api.Data;
+using Maps.Api.Domain;
+using Microsoft.EntityFrameworkCore;
 using Maps.Api.Endpoints;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
@@ -24,12 +27,18 @@ public sealed class OpenAiResponsesProviderTests : IDisposable
             ["Ai:OpenAiAllowedBatches"] = batch.ToString("D"), ["Ai:OpenAiMonthlyCalls"] = "1", ["Local:AiResultsRoot"] = root,
         }).Build();
         using var handler = new OpenAiStub();
+        var database = Guid.NewGuid().ToString();
         using var services = new ServiceCollection().AddSingleton<IConfiguration>(settings)
+            .AddDbContext<MapsDbContext>(options => options.UseInMemoryDatabase(database))
             .AddSingleton<LocalAiRecommendationCache>().AddSingleton<OpenAiBudget>().AddSingleton<OpenAiResponsesProvider>()
             .AddHttpClient("maps-openai-public").ConfigurePrimaryHttpMessageHandler(() => handler).Services.BuildServiceProvider();
+        using var scope = services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MapsDbContext>();
+        db.Batches.Add(new Batch { Id = batch, RunId = "fixture-1", CompanyId = Guid.NewGuid() });
+        await db.SaveChangesAsync();
         var context = new DefaultHttpContext
         {
-            RequestServices = services,
+            RequestServices = scope.ServiceProvider,
             User = new ClaimsPrincipal(new ClaimsIdentity([new(ClaimTypes.Role, Roles.Admin), new(ClaimTypes.Name, "fixture")], "test")),
         };
         var messages = new object[] { new { role = "system", content = "Return JSON." }, new { role = "user", content =
@@ -53,6 +62,73 @@ public sealed class OpenAiResponsesProviderTests : IDisposable
         Assert.False(new OpenAiBudget(settings).TryReserve(context, 0.001m));
         await Assert.ThrowsAsync<AzureEvidenceUnavailableException>(() => AiChatCompletion.CompleteAsync(context, messages, 256, 20, validateCache: _ => true));
         Assert.Equal(1, handler.Calls);
+    }
+
+    [Fact]
+    public async Task AllowsNewOpenBatchesWithoutAnAllowlistAndRejectsUntrustedOrClosedBatches()
+    {
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var closed = Guid.NewGuid();
+        var rejected = Guid.NewGuid();
+        var settings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Ai:Provider"] = "openai", ["Ai:OpenAiExternalEnabled"] = "true", ["Ai:OpenAiApiKey"] = "mock-api-key",
+            ["Local:AiResultsRoot"] = root,
+        }).Build();
+        using var handler = new OpenAiStub();
+        var database = Guid.NewGuid().ToString();
+        using var services = new ServiceCollection().AddSingleton<IConfiguration>(settings)
+            .AddDbContext<MapsDbContext>(options => options.UseInMemoryDatabase(database))
+            .AddSingleton<LocalAiRecommendationCache>().AddSingleton<OpenAiBudget>().AddSingleton<OpenAiResponsesProvider>()
+            .AddHttpClient("maps-openai-public").ConfigurePrimaryHttpMessageHandler(() => handler).Services.BuildServiceProvider();
+        using var scope = services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MapsDbContext>();
+        db.Batches.AddRange(
+            new Batch { Id = first, RunId = "fixture-1", CompanyId = Guid.NewGuid() },
+            new Batch { Id = second, RunId = "fixture-2", CompanyId = Guid.NewGuid() },
+            new Batch { Id = closed, RunId = "fixture-3", CompanyId = Guid.NewGuid(), FinishedAt = DateTime.UtcNow },
+            new Batch { Id = rejected, RunId = "fixture-4", CompanyId = Guid.NewGuid(), RejectedAt = DateTime.UtcNow });
+        await db.SaveChangesAsync();
+        var admin = new ClaimsPrincipal(new ClaimsIdentity([new(ClaimTypes.Role, Roles.Admin), new(ClaimTypes.Name, "fixture")], "test"));
+        var context = new DefaultHttpContext { RequestServices = scope.ServiceProvider, User = admin };
+        var messages = new object[] { new { role = "system", content = "Return JSON." },
+            new { role = "user", content = """{"sourceColumn":"order_id"}""" } };
+        Task<string> Complete() => AiChatCompletion.CompleteAsync(context, messages, 256, 20, validateCache: _ => true);
+
+        await Assert.ThrowsAsync<AzureEvidenceUnavailableException>(Complete);
+        foreach (var invalid in new[] { Guid.Empty, Guid.NewGuid(), closed, rejected })
+        {
+            OpenAiResponsesProvider.BindBatch(context, invalid);
+            await Assert.ThrowsAsync<AzureEvidenceUnavailableException>(Complete);
+        }
+        OpenAiResponsesProvider.BindBatch(context, first);
+        context.User = new ClaimsPrincipal(new ClaimsIdentity([new(ClaimTypes.Role, Roles.Viewer)], "test"));
+        await Assert.ThrowsAsync<AzureEvidenceUnavailableException>(Complete);
+        context.User = new ClaimsPrincipal(new ClaimsIdentity([new(ClaimTypes.Role, Roles.Admin)]));
+        await Assert.ThrowsAsync<AzureEvidenceUnavailableException>(Complete);
+        context.User = admin;
+        settings["Ai:OpenAiExternalEnabled"] = "false";
+        await Assert.ThrowsAsync<AzureEvidenceUnavailableException>(Complete);
+        settings["Ai:OpenAiExternalEnabled"] = "true";
+        settings["Ai:OpenAiApiKey"] = "";
+        await Assert.ThrowsAsync<AzureEvidenceUnavailableException>(Complete);
+        settings["Ai:OpenAiApiKey"] = "mock-api-key";
+        settings["Ai:OpenAiAllowedBatches"] = "invalid";
+        await Assert.ThrowsAsync<AzureEvidenceUnavailableException>(Complete);
+        Assert.Equal(0, handler.Calls);
+
+        settings["Ai:OpenAiAllowedBatches"] = "";
+        LocalAiRecommendationCache.Scope(context, "same-fixture-scope");
+        await Complete();
+        await Complete();
+        Assert.Equal(1, handler.Calls);
+        OpenAiResponsesProvider.BindBatch(context, second);
+        await Complete();
+        Assert.Equal(2, handler.Calls);
+        settings["Ai:OpenAiAllowedBatches"] = first.ToString("D");
+        await Assert.ThrowsAsync<AzureEvidenceUnavailableException>(Complete);
+        Assert.Equal(2, handler.Calls);
     }
 
     [Theory]
