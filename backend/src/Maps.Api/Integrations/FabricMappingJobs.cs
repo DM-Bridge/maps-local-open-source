@@ -8,7 +8,7 @@ using Azure.Identity;
 
 namespace Maps.Api.Integrations;
 
-public sealed class FabricMappingJobs(HttpClient http, TokenCredential credential, Guid workspace, Guid notebook, Guid pipeline, Guid goldPipeline = default)
+public sealed class FabricMappingJobs(HttpClient http, TokenCredential credential, Guid workspace, Guid notebook, Guid pipeline, Guid goldPipeline = default) : IMappingJobs
 {
     static readonly Lazy<DefaultAzureCredential> SharedCredential = new(() => new DefaultAzureCredential());
     public bool GoldConfigured => goldPipeline != Guid.Empty;
@@ -47,6 +47,9 @@ public sealed class FabricMappingJobs(HttpClient http, TokenCredential credentia
             {
                 ["request_json"] = JsonSerializer.Serialize(executionRequest),
             } } }, ct);
+
+    Task<string> IMappingJobs.StartExecutionAsync(Dictionary<string, string> request, Guid dispatchId, CancellationToken ct) =>
+        StartExecutionAsync(request, ct);
 
     // 2026-11-26(목) [골드 파이프라인이 요청 원문과 매핑 실행 ID를 둘 다 받아서] 두 값을 pipeline 매개변수로 넘기는 골드 적재 시작 추가
     public Task<string> StartGoldLoadAsync(Dictionary<string, string> executionRequest, string mappingRunId, CancellationToken ct) =>

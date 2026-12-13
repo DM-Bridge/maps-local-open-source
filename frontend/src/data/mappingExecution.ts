@@ -12,6 +12,7 @@ export interface MappingExecutionRelease {
   preparationJobRegistered: boolean;
   preparationRetryAllowed?: boolean;
   executionRetryAllowed?: boolean;
+  dispatchReplayAllowed?: boolean;
   preparationFailureAwaitingFabric?: boolean;
   fabricJobId?: string | null;
   approvedAt: string | null;
@@ -47,6 +48,14 @@ export interface GoldLoadStatus {
   retryAllowed?: boolean;
 }
 
+export interface LocalMappingResult {
+  releaseId: string;
+  mappingRunId: string;
+  inputCount: number;
+  quarantineCount: number;
+  details: { candidate_write_count: number };
+}
+
 export function createMappingExecutionApi(call: ApiCall, displayCall: ApiCall = call) {
   const root = (batchId: string) => `/api/batches/${encodeURIComponent(batchId)}/mapping-execution/releases`;
   const release = (batchId: string, releaseId: string) => `${root(batchId)}/${encodeURIComponent(releaseId)}`;
@@ -70,6 +79,8 @@ export function createMappingExecutionApi(call: ApiCall, displayCall: ApiCall = 
       verifyFile(await call<MappingExecutionRelease | undefined>(`${root(batchId)}/current${targetQuery(targetVersion, fileId)}`, { signal }), fileId),
     read: async (batchId: string, releaseId: string, signal?: AbortSignal, fileId?: string) =>
       verifyFile(await call<MappingExecutionRelease>(release(batchId, releaseId), { signal }), fileId),
+    localResult: (batchId: string, releaseId: string, signal: AbortSignal) =>
+      call<LocalMappingResult>(`${release(batchId, releaseId)}/result`, { signal }),
     prepare: (batchId: string, targetVersion: string, expectedReleaseId: string, fileId?: string) =>
       call<{ releaseId: string }>(`${root(batchId)}/prepare${targetQuery(targetVersion, fileId)}&expectedReleaseId=${encodeURIComponent(expectedReleaseId)}`, { method: 'POST' }),
     transition: (batchId: string, releaseId: string, action: 'approve' | 'activate' | 'start') =>
@@ -112,6 +123,7 @@ function failedFabric(status: string | null) {
 
 export function executionDisplay(release?: MappingExecutionRelease): { text: string; polling?: boolean } {
   if (!release) return { text: '타겟모델을 저장하고 현재 판본의 서버 저장 이력을 확인해 주세요.' };
+  if (release.dispatchReplayAllowed) return { text: '로컬 Worker 작업 접수 대기 · 같은 실행 요청으로 이어서 진행할 수 있어요.' };
   if (release.preparationRetryAllowed && !release.revokedAt && !release.dispatchedAt)
     return { text: release.fabricStatus === 'Cancelled' ? '실행 준비 취소 · 재시도 가능' : '실행 준비 실패 · 재시도 가능' };
   if (release.executionStatus === 'RETIRED_UNCLAIMED')

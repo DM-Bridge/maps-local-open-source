@@ -1,6 +1,7 @@
 // 2026-11-04(수) [Entra ID 로그인은 개발 마지막]이라 개발계 가짜 사용자(역할 헤더) 인증 추가
 using System.Security.Claims;
 using System.Text.Encodings.Web;
+using Maps.Api.Integrations;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
 
@@ -33,7 +34,12 @@ public class DevAuthHandler(IOptionsMonitor<AuthenticationSchemeOptions> o, ILog
             return Task.FromResult(AuthenticateResult.NoResult());
         var claims = new List<Claim> { new(ClaimTypes.Name, $"dev-{role}"), new(ClaimTypes.Role, role) };
         // 2026-11-18(수) [Entra 로그인처럼 계정에 연결된 회원사로 동작하는 흐름을 개발용 로그인으로도 확인하려고] X-Dev-Oid 헤더(GUID)가 있으면 object id 클레임으로 넣도록 추가
-        if (Guid.TryParse(Request.Headers["X-Dev-Oid"].ToString(), out var oid)) claims.Add(new Claim("oid", oid.ToString()));
+        var localMappingAdmin = role == Roles.Admin && LocalMappingJobs.Enabled(Context.RequestServices.GetRequiredService<IConfiguration>());
+        if (Guid.TryParse(Request.Headers["X-Dev-Oid"].ToString(), out var oid) && oid != Guid.Empty)
+            claims.Add(new Claim("oid", oid.ToString()));
+        else if (localMappingAdmin)
+            claims.Add(new Claim("oid", "12dfcf4b-9260-4b32-a19e-f397710f50f0"));
+        if (localMappingAdmin) claims.Add(new Claim("scp", "local-mapping-review"));
         var id = new ClaimsIdentity(claims, SchemeName);
         return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(id), SchemeName)));
     }

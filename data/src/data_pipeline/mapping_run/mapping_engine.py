@@ -138,11 +138,11 @@ class TransformationEngine:
                 stage=config.STAGE_BIND)
 
     # ------------------------------------------------------------------ run
-    def run(self, source: Any) -> list[TargetResult]:
+    def run(self, source: Any, full_source: Any = None) -> list[TargetResult]:
         """``source`` is the scoped, cached Silver DataFrame. Returns one result per Target table."""
         results: list[TargetResult] = []
         for name in self._plan.load_order:
-            results.append(self._process_target(source, self._plan.tables[name]))
+            results.append(self._process_target(source, self._plan.tables[name], full_source))
         return results
 
     def reconcile(self, results: list[TargetResult], input_count: int) -> None:
@@ -171,7 +171,7 @@ class TransformationEngine:
                         failure_count=sum(r.quarantine_count for r in results))
 
     # ------------------------------------------------------------------ per target
-    def _process_target(self, source: Any, table: TablePlan) -> TargetResult:
+    def _process_target(self, source: Any, table: TablePlan, full_source: Any = None) -> TargetResult:
         details = {"target_table": table.name, "logical_stage": True, "same_spark_execution": True}
         self._rec.event(config.STAGE_TRANSFORM, config.EVENT_STARTED, details=details)
         frame = self._classify(source, table)
@@ -202,7 +202,7 @@ class TransformationEngine:
                             details={**details, "warned_rows": result.warned_count,
                                      "quarantined_rows_total": result.quarantine_count})
             self._write_candidate(frame, table, blocking, result)
-            self._write_quarantine(frame, table, blocking, source, result)
+            self._write_quarantine(frame, table, blocking, source, result, full_source)
             result.committed = True
             return result
         finally:
@@ -331,11 +331,18 @@ class TransformationEngine:
                       input_count=result.candidate_count, success_count=result.candidate_count)
 
     def _write_quarantine(self, frame: Any, table: TablePlan, blocking: Any, source: Any,
-                          result: TargetResult) -> None:
+                          result: TargetResult, full_source: Any = None) -> None:
         ctx = self._ctx
         business = [c for c in source.columns if not c.startswith(config.SYSTEM_COLUMN_PREFIX)]
         record = _col(config.RECORD_ID_COLUMN)
         failed = frame.where(blocking)
+        source_json = F.to_json(F.struct(*[_col(c) for c in business]))
+        if result.quarantine_count and full_source is not None and source.columns != full_source.columns:
+            # Re-read additional columns only for a run with rejected rows. Preserve the original quarantine payload.
+            complete = [c for c in full_source.columns if not c.startswith(config.SYSTEM_COLUMN_PREFIX)]
+            payload = full_source.select(record, F.to_json(F.struct(*[_col(c) for c in complete])).alias("__quarantine_source_json"))
+            failed = failed.join(payload, config.RECORD_ID_COLUMN, "inner")
+            source_json = F.col("__quarantine_source_json")
         codes = F.transform(F.filter("__errors", lambda e: e["disposition"] == F.lit(config.DISPOSITION_QUARANTINED)),
                             lambda e: e["error_code"])
         quarantine = failed.select(
@@ -345,7 +352,7 @@ class TransformationEngine:
             F.lit(ctx["file_id"]).alias("file_id"), F.lit(ctx["batch_id"]).alias("batch_id"),
             F.lit(ctx["silver_snapshot_id"]).alias("silver_snapshot_id"), record.alias("source_record_id"),
             F.lit(table.name).alias("target_table"), codes.alias("error_codes"),
-            F.to_json(F.struct(*[_col(c) for c in business])).alias("source_row_json"),
+            source_json.alias("source_row_json"),
             F.lit(config.DISPOSITION_QUARANTINED).alias("disposition"), F.current_timestamp().alias("created_at"))
         messages = F.create_map(*chain.from_iterable(
             (F.lit(code), F.lit(text)) for code, text in errors.ROW_ERROR_DETAIL.items()))

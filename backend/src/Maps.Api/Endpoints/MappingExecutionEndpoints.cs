@@ -43,6 +43,7 @@ public static partial class MappingExecutionEndpoints
             db.Batches.Any(batch => batch.Id == batchId && batch.CompanyId == company.Id), ct);
 
     internal static bool CaptureEnabled(IConfiguration settings, ExecutionReleaseStore store) =>
+        (string.IsNullOrWhiteSpace(settings["Local:WorkerUrl"]) || LocalMappingJobs.Enabled(settings)) &&
         settings.GetValue<bool>("MappingExecution:Enabled") && store.IsSqlBacked;
 
     static bool Ready(IConfiguration settings, ExecutionReleaseStore store) =>
@@ -163,6 +164,7 @@ public static partial class MappingExecutionEndpoints
         admin.MapGet("/releases/current", CurrentReleaseAsync);
         admin.MapPost("/releases/prepare", PrepareAsync);
         admin.MapGet("/releases/{releaseId:guid}", StatusAsync);
+        admin.MapGet("/releases/{releaseId:guid}/result", LocalResultAsync);
         admin.MapPost("/releases/{releaseId:guid}/approve", ApproveAsync);
         admin.MapPost("/releases/{releaseId:guid}/activate", ActivateAsync);
         admin.MapPost("/releases/{releaseId:guid}/revoke", RevokeAsync);
@@ -266,7 +268,7 @@ public static partial class MappingExecutionEndpoints
     {
         if (!Ready(settings, store)) return Unavailable("mapping_execution_configuration_required");
         if (targetVersion is not null && !TargetEndpoints.Id(targetVersion)) return Results.BadRequest();
-        var jobs = FabricMappingJobs.Create(http, settings);
+        var jobs = LocalMappingJobs.Select(http, settings);
         var packages = ExecutionPackageStore.Create(settings);
         if (jobs is null || packages is null)
             return Unavailable("mapping_execution_configuration_required");
@@ -358,7 +360,8 @@ public static partial class MappingExecutionEndpoints
 
     static string StatusPath(Guid batch, Guid release) => $"/api/batches/{batch:D}/mapping-execution/releases/{release:D}";
 
-    static IResult View(MappingExecutionRelease row, string? fabricStatus = null, string? terminalCode = null) => Results.Ok(new
+    static IResult View(MappingExecutionRelease row, string? fabricStatus = null, string? terminalCode = null,
+        bool dispatchReplayAllowed = false) => Results.Ok(new
     {
         releaseId = row.Id, row.BatchId, row.FileId, row.CreatedAt, row.PreparedAt, preparationCode = terminalCode ?? row.PreparationCode,
         row.ApprovedAt, row.ActivatedAt, row.RevokedAt, row.DispatchedAt, row.FabricJobId, row.ClaimedAt,
@@ -368,7 +371,7 @@ public static partial class MappingExecutionEndpoints
         preparationFailureAwaitingFabric = FailedBeforePackage(row) &&
             fabricStatus is null or "NotStarted" or "InProgress" or "Unavailable",
         preparationJobRegistered = row.DispatchId is null && row.FabricJobId is not null,
-        row.ExecutionStatus, row.ExecutionCode, row.CompletedAt, fabricStatus, row.JoinBaseRows, row.JoinOutputRows,
+        row.ExecutionStatus, row.ExecutionCode, row.CompletedAt, fabricStatus, row.JoinBaseRows, row.JoinOutputRows, dispatchReplayAllowed,
         mappingRunId = row.GoldMappingRunId,
     });
 
@@ -382,14 +385,43 @@ public static partial class MappingExecutionEndpoints
         return await StatusViewAsync(row, store, http, settings, ct);
     }
 
+    static async Task<IResult> LocalResultAsync(Guid batchId, Guid releaseId, MapsDbContext db, ExecutionReleaseStore store,
+        IConfiguration settings, IServiceProvider services, CancellationToken ct)
+    {
+        if (!LocalMappingJobs.Enabled(settings)) return Results.NotFound();
+        var row = await store.FindAsync(batchId, releaseId, ct);
+        if (row is null) return Results.NotFound();
+        if (!await AllowsCustomerAsync(db, batchId, row.CustomerId, ct)) return Results.Forbid();
+        if (!CandidateReady(row) || row.GoldMappingRunId is not { } run) return Conflict("mapping_execution_result_not_ready");
+        try
+        {
+            var matches = await services.GetRequiredService<LocalWorkerClient>().QueryAsync("""
+                SELECT status, input_count, quarantine_count, silver_snapshot_id, silver_delta_version, details_json
+                FROM LH_MAPS_META__mapping.mapping_run
+                WHERE mapping_run_id = :run AND mapping_release_id = :release AND batch_id = :batch AND file_id = :file
+                """, new { run = run.ToString("D"), release = releaseId.ToString("D"), batch = batchId.ToString("D"), file = row.FileId.ToString("D") }, ct);
+            if (matches.Count != 1 || matches[0].S("status") != row.ExecutionStatus || matches[0].S("details_json") is not { } text)
+                return Conflict("mapping_execution_result_unverified");
+            using var details = JsonDocument.Parse(text);
+            return Results.Ok(new { releaseId, mappingRunId = run, status = row.ExecutionStatus,
+                inputCount = matches[0].L("input_count"), quarantineCount = matches[0].L("quarantine_count"),
+                silverSnapshotId = matches[0].S("silver_snapshot_id"), silverDeltaVersion = matches[0].L("silver_delta_version"),
+                details = details.RootElement.Clone() });
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException)
+        { return Unavailable("mapping_execution_result_unavailable"); }
+    }
+
     static async Task<IResult> StatusViewAsync(MappingExecutionRelease row, ExecutionReleaseStore store, IHttpClientFactory http,
         IConfiguration settings, CancellationToken ct)
     {
+        if (LocalMappingJobs.Enabled(settings) && CanReplayLocalDispatch(row))
+            return View(row, dispatchReplayAllowed: true);
         if (row.DispatchId is null && (row.PreparationCode is PreparationFailed or PreparationCancelled))
             return View(row, row.PreparationCode == PreparationFailed ? "Failed" : "Cancelled");
         if ((row.CompletedAt is not null && !FailedBeforePackage(row)) || row.DispatchId is null && row.PreparationCode != PreparationPending ||
             !Guid.TryParse(row.FabricJobId, out var jobId) ||
-            FabricMappingJobs.Create(http, settings) is not { } jobs) return View(row);
+            LocalMappingJobs.Select(http, settings) is not { } jobs) return View(row);
         try
         {
             var status = await jobs.ReadStatusAsync(jobId, ct, preparation: row.DispatchId is null) ?? "Unavailable";
@@ -463,7 +495,7 @@ public static partial class MappingExecutionEndpoints
         if (Undispatched(blocker)) return null;
         if (!RegisteredUnclaimedDispatch(blocker) ||
             !Guid.TryParseExact(blocker.FabricJobId, "D", out var job) ||
-            FabricMappingJobs.Create(http, settings) is not { } jobs) return "Unavailable";
+            LocalMappingJobs.Select(http, settings) is not { } jobs) return "Unavailable";
         try
         {
             return await jobs.ReadStatusAsync(job, ct) ?? "Unavailable";
@@ -569,6 +601,10 @@ public static partial class MappingExecutionEndpoints
 
     static bool Active(MappingExecutionRelease row) => ActiveReservation(row) && PackageVerified(row);
 
+    static bool CanReplayLocalDispatch(MappingExecutionRelease row) => row.DispatchId is not null &&
+        ActiveReservation(row) && row.FabricJobId is null && row.ClaimId is null && row.CompletedAt is null &&
+        row.ExecutionStatus == "DISPATCH_RESERVED";
+
     static bool DeferredPreparation(MappingExecutionRelease row) =>
         row.PreparationCode == DeferredPreparationCode && row.PreparedAt is null &&
         row.PackageUri is null && row.PackageSha256 is null;
@@ -601,7 +637,7 @@ public static partial class MappingExecutionEndpoints
         ExecutionReleaseStore store, IHttpClientFactory http, CancellationToken ct)
     {
         if (!Ready(settings, store)) return Unavailable("mapping_execution_configuration_required");
-        var jobs = FabricMappingJobs.Create(http, settings);
+        var jobs = LocalMappingJobs.Select(http, settings);
         if (jobs is null) return Unavailable("mapping_execution_configuration_required");
         var row = await store.FindAsync(batchId, releaseId, ct);
         if (row is null) return Results.NotFound();
@@ -609,9 +645,13 @@ public static partial class MappingExecutionEndpoints
         // A completed release remains readable and cannot acquire the lock or dispatch again.
         if (row.RevokedAt is null && row.DispatchId is not null && GoldCompletedSuccessfully(row)) return View(row);
         if (!ActiveReservation(row)) return Conflict("mapping_execution_activation_required");
-        if (row.DispatchId is not null) return View(row);
+        if (row.DispatchId is not null && (jobs is not LocalMappingJobs || !CanReplayLocalDispatch(row)))
+            return View(row);
         var input = await store.CurrentAsync(row, ct);
         if (input is null) return Conflict(Rejected);
+
+        if (row.DispatchId is { } pending)
+            return await SendReservedExecutionAsync(batchId, releaseId, input, store, jobs, pending, ct);
 
         return await DispatchExecutionAsync(batchId, releaseId, row, input, user, store, jobs, ct);
     }
@@ -621,7 +661,7 @@ public static partial class MappingExecutionEndpoints
         IHttpClientFactory http, CancellationToken ct)
     {
         if (!Ready(settings, store)) return Unavailable("mapping_execution_configuration_required");
-        var jobs = FabricMappingJobs.Create(http, settings);
+        var jobs = LocalMappingJobs.Select(http, settings);
         var packages = ExecutionPackageStore.Create(settings);
         if (jobs is null || packages is null) return Unavailable("mapping_execution_configuration_required");
         var row = await store.FindAsync(batchId, releaseId, ct);
@@ -666,7 +706,7 @@ public static partial class MappingExecutionEndpoints
     }
 
     static async Task<IResult> DispatchExecutionAsync(Guid batchId, Guid releaseId, MappingExecutionRelease row,
-        MappingExecutionInput input, ClaimsPrincipal user, ExecutionReleaseStore store, FabricMappingJobs jobs,
+        MappingExecutionInput input, ClaimsPrincipal user, ExecutionReleaseStore store, IMappingJobs jobs,
         CancellationToken ct)
     {
         // A completed pre-package failure cannot have obtained mapping write authorization.
@@ -688,11 +728,17 @@ public static partial class MappingExecutionEndpoints
         row.FabricJobId = null;
         if (!await store.SaveAsync(row, ct)) return Busy();
 
+        return await SendReservedExecutionAsync(batchId, releaseId, input, store, jobs, dispatch, ct);
+    }
+
+    static async Task<IResult> SendReservedExecutionAsync(Guid batchId, Guid releaseId, MappingExecutionInput input,
+        ExecutionReleaseStore store, IMappingJobs jobs, Guid dispatch, CancellationToken ct)
+    {
         // The reservation precedes the outbound POST. An ambiguous outcome must never launch a second job.
         string jobId;
         try
         {
-            jobId = await jobs.StartExecutionAsync(input.Request(releaseId), ct);
+            jobId = await jobs.StartExecutionAsync(input.Request(releaseId), dispatch, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -712,6 +758,7 @@ public static partial class MappingExecutionEndpoints
     static async Task<IResult> StartGoldLoadAsync(Guid batchId, Guid releaseId, MapsDbContext db, IConfiguration settings,
         ExecutionReleaseStore store, IGoldMappingRunResolver resolver, IHttpClientFactory http, CancellationToken ct)
     {
+        if (!string.IsNullOrWhiteSpace(settings["Local:WorkerUrl"])) return Results.NotFound();
         if (!Ready(settings, store)) return Unavailable("mapping_execution_configuration_required");
         if (FabricMappingJobs.Create(http, settings) is not { GoldConfigured: true } jobs)
             return Unavailable("gold_load_configuration_required");

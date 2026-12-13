@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import hmac
 import os
 import re
 import subprocess
@@ -75,7 +77,10 @@ def plan(pipeline: str, run_id: str, params: dict) -> list[tuple[str, str, dict[
 
 def save(run: dict) -> None:
     RUN_DIR.mkdir(parents=True, exist_ok=True)
-    (RUN_DIR / f"{run['run_id']}.json").write_text(json.dumps(run, ensure_ascii=False), encoding="utf-8")
+    path = RUN_DIR / f"{run['run_id']}.json"
+    pending = path.with_suffix(".pending")
+    pending.write_text(json.dumps(run, ensure_ascii=False), encoding="utf-8")
+    pending.replace(path)
 
 
 def execute(run: dict, steps: list[tuple[str, str, dict[str, str]]]) -> None:
@@ -128,9 +133,55 @@ def load_run(run_id: str) -> dict | None:
     if not path.is_file():
         return None
     run = json.loads(path.read_text(encoding="utf-8"))
-    if run["status"] == "running":
+    if run["status"] in {"running", "queued"}:
         run.update(status="failed", failureReason="worker가 다시 시작되어 실행이 중단되었습니다.")
     return run
+
+
+def start_mapping(job_id: str, payload: dict) -> str:
+    from data_pipeline.mapping_run.mapping_contracts import ExecutionRequest
+    ExecutionRequest.from_mapping(payload)
+    if str(uuid.UUID(job_id)) != job_id or uuid.UUID(job_id).int == 0:
+        raise ValueError("Invalid mapping dispatch identifier")
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    job = {"run_id": job_id, "pipeline": "mapping", "requestDigest": digest, "status": "queued", "queuedAt": now()}
+    with runs_lock:
+        path = RUN_DIR / f"{job_id}.json"
+        existing = runs.get(job_id)
+        if existing is None and path.is_file():
+            existing = json.loads(path.read_text(encoding="utf-8"))
+        if existing is not None:
+            if existing["pipeline"] != "mapping" or existing.get("requestDigest") != digest:
+                raise ValueError("Mapping dispatch differs from the saved request")
+            return job_id
+        save(job)
+        runs[job_id] = job
+    threading.Thread(target=execute_mapping, args=(job, payload), daemon=True).start()
+    return job_id
+
+
+def execute_mapping(job: dict, payload: dict) -> None:
+    with _mapping_lock, slots:
+        job.update(status="running", startedAt=now())
+        save(job)
+        start = time.monotonic()
+        try:
+            import mapping_runner
+            session = spark().newSession()
+            spark_ready = time.monotonic()
+            result = mapping_runner.run(session, payload, job["run_id"])
+            job.update(status="succeeded", result=result)
+        except Exception as exc:
+            job.update(status="failed", error=getattr(exc, "code", type(exc).__name__))
+            print(f"[MAPPING_RUN] failed: {job['error']}", flush=True)
+        else:
+            job["sparkReadyMs"] = round((spark_ready - start) * 1000)
+        finally:
+            job.update(endedAt=now(), elapsedMs=round((time.monotonic() - start) * 1000))
+            save(job)
+
+
+_mapping_lock = threading.Lock()
 
 
 def spark():
@@ -139,7 +190,7 @@ def spark():
         if _spark is None:
             import notebook_runner
 
-            _spark = notebook_runner.build_spark(WAREHOUSE.resolve())
+            _spark = notebook_runner.build_spark(WAREHOUSE.resolve(), os.environ.get("MAPS_QUERY_DRIVER_MEMORY"))
             notebook_runner.ensure_default_databases(_spark)
         return _spark
 
@@ -210,10 +261,30 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         return json.loads(self.rfile.read(length) or b"{}")
 
+    def mapping_authorized(self) -> bool:
+        if os.environ.get("MAPS_LOCAL_MAPPING_ENABLED", "").lower() != "true":
+            return False
+        from mapping_runner import worker_token
+        supplied = self.headers.get("Authorization", "")
+        try:
+            return len(supplied) == 71 and supplied.startswith("Bearer ") and hmac.compare_digest(supplied[7:], worker_token())
+        except (OSError, TypeError, UnicodeError):
+            return False
+
     def do_GET(self):
         parts = urlsplit(self.path).path.strip("/").split("/")
         if parts == ["health"]:
             return self.send_json(200, {"status": "ok"})
+        if len(parts) == 3 and parts[:2] == ["mapping", "runs"]:
+            if not self.mapping_authorized():
+                return self.send_json(403, {"error": "Forbidden"})
+            job_id = parts[2]
+            if not re.fullmatch(r"[a-f0-9-]{36}", job_id):
+                return self.send_json(404, {"error": "Not found"})
+            job = load_run(job_id)
+            if job is not None and job["pipeline"] == "mapping":
+                return self.send_json(200, {"runId": job_id, "status": job["status"]})
+            return self.send_json(404, {"error": "Not found"})
         if len(parts) == 4 and parts[0] == "pipelines" and parts[2] == "runs":
             run = load_run(parts[3])
             if run is None or run["pipeline"] != parts[1]:
@@ -224,6 +295,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         parts = urlsplit(self.path).path.strip("/").split("/")
         try:
+            if len(parts) == 3 and parts[:2] == ["mapping", "runs"]:
+                if not self.mapping_authorized():
+                    return self.send_json(403, {"error": "Forbidden"})
+                if not 0 < int(self.headers.get("Content-Length") or 0) <= 16384:
+                    return self.send_json(400, {"error": "Invalid mapping request"})
+                return self.send_json(202, {"runId": start_mapping(parts[2], self.read_json())})
             body = self.read_json()
             if len(parts) == 3 and parts[0] == "pipelines" and parts[2] == "runs" and parts[1] in PIPELINES:
                 return self.send_json(202, {"run_id": start_run(parts[1], body)["run_id"]})

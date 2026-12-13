@@ -85,6 +85,7 @@ class MappingExecutionPipeline:
         type_profile_catalog: Optional[TypeProfileCatalog] = None,
         type_profile_gate: str = TYPE_PROFILE_CURRENT_MATCH,
         package_reader: Optional[ReleasePackageReader] = None,
+        project_silver_columns: bool = False,
     ):
         self._spark = spark
         self._provider = authorization_provider
@@ -96,6 +97,7 @@ class MappingExecutionPipeline:
             raise ValueError("unknown type_profile_gate")
         self._type_gate = type_profile_gate
         self._reader = package_reader or SparkTextPackageReader(spark)
+        self._project_silver_columns = project_silver_columns
 
     # ------------------------------------------------------------------ public
     def run(self, request_payload: Any, *, pipeline_run_id: str = "") -> dict[str, Any]:
@@ -232,7 +234,13 @@ class MappingExecutionPipeline:
         )
         # Steps 6-8: bind, validate, order (no data is read yet)
         mark(config.STAGE_PLAN_VALIDATE)
-        engine.prepare(package, list(frame.columns), authorization.package_sha256)
+        plan = engine.prepare(package, list(frame.columns), authorization.package_sha256)
+        full_source = None
+        if self._project_silver_columns:
+            required = {link.silver_column for table in plan.tables.values() for link in table.mappings}
+            required.update({config.FILE_ID_COLUMN, config.BATCH_ID_COLUMN, config.DQ_RUN_ID_COLUMN, config.RECORD_ID_COLUMN})
+            full_source = source
+            source = source.select(*(F.col(f"`{name.replace('`', '``')}`") for name in source.columns if name in required))
 
         # Steps 9-11: read the scoped snapshot once, then the engine transforms/validates/writes per Target
         source.persist(StorageLevel.MEMORY_AND_DISK)
@@ -244,7 +252,7 @@ class MappingExecutionPipeline:
             recorder.update(input_count=input_count)
             engine.check_record_ids(source)
             mark(config.STAGE_TRANSFORM)
-            results = engine.run(source)
+            results = engine.run(source, full_source) if full_source is not None else engine.run(source)
             mark(config.STAGE_RECONCILE)
             engine.reconcile(results, input_count)  # step 12
         finally:
