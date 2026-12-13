@@ -58,6 +58,8 @@ internal static class ProjectDictionarySearch
 
     internal static async Task<SyncResult> SyncAsync(HttpContext context, IReadOnlyCollection<MapsDictionaryEndpoints.Row> rows)
     {
+        if (AiChatCompletion.IsLocal(context.RequestServices.GetRequiredService<IConfiguration>()))
+            return await SyncLocalAsync(context, rows);
         var settings = Settings(context);
         var indexed = new HashSet<string>(StringComparer.Ordinal);
         if (settings is null) return new("disabled", indexed, rows.Count);
@@ -102,8 +104,48 @@ internal static class ProjectDictionarySearch
         return new(indexed.Count == rows.Count ? "ok" : indexed.Count == 0 ? "unavailable" : "partial", indexed, rows.Count);
     }
 
-    internal static async Task<LookupResult> LookupAsync(HttpContext context, IReadOnlyCollection<string> queries)
+    static bool Enabled(IConfiguration config) => config.GetValue("Ai:SearchEnabled", true) &&
+        config.GetValue("Ai:ProjectDictionarySearchEnabled", false);
+
+    static async Task<SyncResult> SyncLocalAsync(HttpContext context, IReadOnlyCollection<MapsDictionaryEndpoints.Row> rows)
     {
+        var indexed = new HashSet<string>(StringComparer.Ordinal);
+        if (!Enabled(context.RequestServices.GetRequiredService<IConfiguration>())) return new("disabled", indexed, rows.Count);
+        foreach (var chunk in rows.Chunk(100))
+        {
+            try
+            {
+                var payload = chunk.Select(row => new { row.Id, row.CompanyId, row.Kind, row.Label, row.PhysicalName, row.DataType });
+                var result = await LocalReferenceSearch.SendAsync(context, "project/index", new { rows = payload });
+                indexed.UnionWith(ReadIds(result).Intersect(chunk.Select(row => row.Id)));
+            }
+            catch (Exception ex) when (LocalReferenceSearch.IsUnavailable(context, ex)) { }
+        }
+        return new(indexed.Count == rows.Count ? "ok" : indexed.Count == 0 ? "unavailable" : "partial", indexed, rows.Count);
+    }
+
+    static string[] ReadIds(JsonElement result)
+    {
+        if (!result.TryGetProperty("ids", out var ids) || ids.ValueKind != JsonValueKind.Array)
+            throw new InvalidOperationException("Invalid project search response.");
+        return ids.EnumerateArray().Select(item => item.ValueKind == JsonValueKind.String && item.TryGetGuid(out var id)
+            ? id.ToString("D") : throw new InvalidOperationException("Invalid project search identifier.")).ToArray();
+    }
+
+    internal static async Task<LookupResult> LookupAsync(HttpContext context, IReadOnlyCollection<string> queries,
+        IReadOnlyCollection<Guid>? companies = null)
+    {
+        var config = context.RequestServices.GetRequiredService<IConfiguration>();
+        if (AiChatCompletion.IsLocal(config))
+        {
+            if (!Enabled(config)) return new("disabled", []);
+            try
+            {
+                var response = await LocalReferenceSearch.SendAsync(context, "project/matches", new { queries, companies = companies ?? [] });
+                return new("ok", ReadIds(response).ToHashSet(StringComparer.Ordinal));
+            }
+            catch (Exception ex) when (LocalReferenceSearch.IsUnavailable(context, ex)) { return new("unavailable", []); }
+        }
         var settings = Settings(context);
         var ids = new HashSet<string>(StringComparer.Ordinal);
         if (settings is null) return new("disabled", ids);

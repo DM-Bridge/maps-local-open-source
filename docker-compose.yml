@@ -42,6 +42,24 @@ services:
       - warehouse:/data/warehouse
       - runs:/data/runs
 
+  ollama:
+    image: ${MAPS_OLLAMA_IMAGE:-ollama/ollama:0.40.22}
+    profiles: [ollama]
+    restart: unless-stopped
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_KEEP_ALIVE: ${MAPS_OLLAMA_KEEP_ALIVE:-30s}
+    volumes:
+      - ollama-models:/root/.ollama
+    networks: [ai]
+    healthcheck:
+      test: [CMD, ollama, list]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
   ai-search-db:
     image: pgvector/pgvector:0.8.1-pg16
     profiles: [ai, ollama]
@@ -97,7 +115,7 @@ services:
       - worker
     restart: on-failure
     environment:
-      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_ENVIRONMENT: ${MAPS_ASPNETCORE_ENVIRONMENT:-Development}
       ConnectionStrings__Maps: Server=sqlserver,1433;Database=maps;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True;Encrypt=False
       Database__MigrateOnStart: "true"
       Cors__Origins__0: http://localhost:5173
@@ -105,16 +123,52 @@ services:
       Local__LandingRoot: /data/lakehouse/Files/landing
       Local__PublicApiUrl: http://localhost:5080
       Local__UploadSigningKey: ${UPLOAD_SIGNING_KEY:-}
+      Local__AiResultsRoot: /data/ai-results
+      DirectSourceCsv__Enabled: "true"
+      DirectSourceCsv__AllowDevelopmentAuth: ${MAPS_ALLOW_DEVELOPMENT_AUTH:-true}
+      DevelopmentAuth__Enabled: ${MAPS_ALLOW_DEVELOPMENT_AUTH:-true}
+      Ai__Provider: ${MAPS_AI_PROVIDER:-openai}
+      Ai__OpenAiApiKey: ${MAPS_OPENAI_API_KEY:-}
+      Ai__OpenAiExternalEnabled: ${MAPS_OPENAI_EXTERNAL_ENABLED:-false}
+      Ai__OpenAiAllowedBatches: ${MAPS_OPENAI_ALLOWED_BATCHES:-}
+      Ai__OpenAiModel: ${MAPS_OPENAI_MODEL:-gpt-6-luna}
+      Ai__OpenAiModelEdition: ${MAPS_OPENAI_MODEL_EDITION:-}
+      Ai__OpenAiTimeoutSeconds: ${MAPS_OPENAI_TIMEOUT_SECONDS:-90}
+      Ai__OpenAiMaxInputBytes: ${MAPS_OPENAI_MAX_INPUT_BYTES:-8000}
+      Ai__OpenAiMaxOutputTokens: ${MAPS_OPENAI_MAX_OUTPUT_TOKENS:-2000}
+      Ai__OpenAiMonthlyCalls: ${MAPS_OPENAI_MONTHLY_CALLS:-12}
+      Ai__OpenAiDailyCallsPerUser: ${MAPS_OPENAI_DAILY_CALLS_PER_USER:-12}
+      Ai__OpenAiMonthlyUsd: ${MAPS_OPENAI_MONTHLY_USD:-0.03}
+      Ai__OpenAiDailyUsd: ${MAPS_OPENAI_DAILY_USD:-0.03}
+      Ai__OllamaEnabled: "true"
+      Ai__OllamaEndpoint: ${MAPS_OLLAMA_ENDPOINT:-http://ollama:11434}
+      Ai__OllamaModel: ${MAPS_OLLAMA_MODEL:-qwen3:4b}
+      Ai__OllamaContextTokens: ${MAPS_OLLAMA_CONTEXT_TOKENS:-8192}
+      Ai__OllamaTimeoutSeconds: ${MAPS_OLLAMA_TIMEOUT_SECONDS:-300}
+      Ai__OllamaTemperature: ${MAPS_OLLAMA_TEMPERATURE:-0}
+      Ai__OllamaThinking: ${MAPS_OLLAMA_THINKING:-false}
+      Ai__OllamaKeepAlive: ${MAPS_OLLAMA_KEEP_ALIVE:-30s}
+      Ai__OllamaBatchSize: ${MAPS_OLLAMA_BATCH_SIZE:-16}
+      Ai__RecommendationCache: ${MAPS_AI_RECOMMENDATION_CACHE:-true}
+      Ai__SearchEnabled: "true"
+      Ai__ProjectDictionarySearchEnabled: "true"
+      Ai__LocalSearchEndpoint: http://ai-search:8091
+      Ai__EmbeddingEdition: ${MAPS_EMBEDDING_MODEL:-intfloat/multilingual-e5-small}@${MAPS_EMBEDDING_REVISION:-614241f622f53c4eeff9890bdc4f31cfecc418b3}
+      TargetStore__AllowWrites: "true"
     ports:
       - "127.0.0.1:5080:8080"
     volumes:
       - lakehouse:/data/lakehouse
+      - ai-results:/data/ai-results
+    networks: [default, ai]
 
   web:
     build:
       context: ./frontend
       args:
         VITE_API_BASE_URL: http://localhost:5080
+        VITE_MAPS_LOCAL: "true"
+        VITE_MAPS_AI_PROVIDER: ${MAPS_AI_PROVIDER:-openai}
     depends_on:
       - api
     ports:
@@ -126,7 +180,9 @@ volumes:
   lakehouse:
   warehouse:
   runs:
+  ai-results:
   ai-search-data:
+  ollama-models:
   embedding-models:
 
 networks:

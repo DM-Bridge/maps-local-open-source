@@ -33,25 +33,29 @@ internal static partial class TargetPublicSearch
     }
 
     internal static async Task<PublicSearchResult> RecommendAsync(HttpContext context, string concept,
-        string? sourceId, string? sourceName, string? metadata, string? definition, bool requireContextForBinding)
+        string? sourceId, string? sourceName, string? metadata, string? definition, bool requireContextForBinding,
+        JsonElement[]? prefetched = null)
     {
-        var intent = string.Join(' ', new[] { concept, metadata, definition }.Where(value => !string.IsNullOrWhiteSpace(value)));
+        var intent = Intent(concept, metadata, definition);
         var searched = false;
+        var settings = context.RequestServices.GetRequiredService<IConfiguration>();
+        var local = AiChatCompletion.IsLocal(settings);
+        if (local && AgentQuestionPrivacy.ContainsIdentifier(intent)) return new(sourceId, "held", []);
         try
         {
             // Query the literal requested term and its aliases before considering lexical matches.
             var exact = $" and (label eq {Quote(concept)} or aliases/any(a: a eq {Quote(concept.ToUpperInvariant())} or a eq {Quote(concept)}))";
-            var hits = await FindAsync(context, "*", exact, 8);
+            var hits = prefetched ?? await FindAsync(context, "*", exact, 8, exactTerms: [concept]);
             searched = true;
-            if (hits.Length == 0)
+            if (hits.Length == 0 && prefetched is null)
             {
                 // Distinguish a wrong edition from a missing term, even on an empty scoped result.
-                if ((await FindAsync(context, "*", "", 1, scopeEdition: false)).Any(row => !CorrectEdition(row)))
+                if (!local && (await FindAsync(context, "*", "", 1, scopeEdition: false)).Any(row => !CorrectEdition(row)))
                     return new(sourceId, "version_mismatch", [], Searched: true);
                 var keywords = string.Join(' ', Keyword().Matches(intent).Select(match => match.Value)
                     .Where(value => value.Length >= 2).Distinct(StringComparer.OrdinalIgnoreCase).Take(24));
                 if (keywords.Length == 0) return new(sourceId, NoMatch, [], Searched: true);
-                hits = await FindAsync(context, keywords, "", 8);
+                hits = await FindAsync(context, local ? intent : keywords, "", 8);
             }
             var candidates = hits.Select((row, index) => Resolve(row, sourceId, index + 1)).ToArray();
             if (candidates.Any(candidate => candidate is null) ||
@@ -60,21 +64,29 @@ internal static partial class TargetPublicSearch
             var verified = candidates.Cast<PublicSearchCandidate>().ToArray();
             if (verified.Length == 0) return new(sourceId, NoMatch, [], Searched: true);
 
-            var exactMatches = verified.Where(candidate => IsExact(candidate, concept)).ToArray();
+            var exactMatches = verified.Where(candidate => IsExact(candidate, concept, local)).ToArray();
             string? selected = exactMatches.Length == 1 ? exactMatches[0].CandidateId : null;
             var hasBusinessContext = !string.IsNullOrWhiteSpace(metadata) || !string.IsNullOrWhiteSpace(definition);
             if (selected is null && (exactMatches.Length > 1 || !Equal(concept, sourceName) || hasBusinessContext || sourceId is null))
-                selected = await AzureOpenAiCandidateAssistant.ChoosePublicAsync(context, intent, verified);
+            {
+                var cloud = AiChatCompletion.Selected(settings) == AiChatCompletion.Provider.OpenAi;
+                if (!cloud || OpenAiResponsesProvider.IsAllowed(context, settings))
+                    selected = await AzureOpenAiCandidateAssistant.ChoosePublicAsync(context, cloud ? concept : intent, verified);
+            }
             if (selected is null) return new(sourceId, "held", [], Searched: true);
 
             var chosen = verified.Single(candidate => candidate.CandidateId == selected);
-            var verifiedAlias = IsExact(chosen, sourceName);
+            var verifiedAlias = IsExact(chosen, sourceName, local);
             var bound = sourceId is not null && (verifiedAlias || (hasBusinessContext && (!requireContextForBinding ||
                 new[] { metadata, definition }.Any(value => value?.Contains(concept, StringComparison.OrdinalIgnoreCase) == true))));
             return new(sourceId, "suggested", [chosen with { SourceId = bound ? sourceId : null }], selected, true);
         }
         catch (SearchFailure failure) { return new(sourceId, failure.Code, [], Searched: searched); }
+        catch (AzureEvidenceUnavailableException) { return new(sourceId, "unavailable", [], Searched: searched); }
     }
+
+    internal static string Intent(string concept, string? metadata, string? definition) =>
+        string.Join(' ', new[] { concept, metadata, definition }.Where(value => !string.IsNullOrWhiteSpace(value)));
 
     internal static async Task<bool> RevalidateAsync(HttpContext context, IReadOnlyCollection<PublicSearchCandidate> expected)
     {
@@ -85,7 +97,7 @@ internal static partial class TargetPublicSearch
             foreach (var batch in ids.Chunk(64))
             {
                 var filter = $" and search.in(reference_id, {Quote(string.Join(',', batch))}, ',')";
-                var rows = await FindAsync(context, "*", filter, batch.Length);
+                var rows = await FindAsync(context, "*", filter, batch.Length, referenceIds: batch);
                 if (rows.Length != batch.Length || rows.Select(row => Text(row, "reference_id")).Distinct().Count() != batch.Length ||
                     rows.Any(row => Resolve(row, null, 1) is not { } resolved || !batch.Contains(resolved.CandidateId[Prefix.Length..])))
                     return false;
@@ -108,11 +120,22 @@ internal static partial class TargetPublicSearch
     static bool CorrectEdition(JsonElement row) => Text(row, "catalog_version") == DirectCsvNative.Catalog &&
         Text(row, "reference_version") == DirectCsvNative.Edition;
 
-    static async Task<JsonElement[]> FindAsync(HttpContext context, string search, string filter, int top, bool scopeEdition = true)
+    internal static LocalReferenceSearch.Term? VerifiedLocalTerm(JsonElement row) => Resolve(row, null, 1) is { } term
+        ? new(term.LogicalName, Text(term.Standard, "physicalName"), "public_standard", term.CandidateId, term.Version) : null;
+
+    static async Task<JsonElement[]> FindAsync(HttpContext context, string search, string filter, int top, bool scopeEdition = true,
+        IReadOnlyList<string>? exactTerms = null, IReadOnlyList<string>? referenceIds = null)
     {
         var config = context.RequestServices.GetRequiredService<IConfiguration>();
         var index = config["Ai:SearchIndex"];
         if (!config.GetValue("Ai:SearchEnabled", true)) throw new SearchFailure("disabled");
+        if (AiChatCompletion.IsLocal(config))
+        {
+            var result = await LocalReferenceSearch.PublicAsync(context, "standard_term", search == "*" ? "" : search,
+                0, top, exactTerms, referenceIds);
+            if (result.Status != "ok") throw new SearchFailure(result.Status);
+            return result.Rows;
+        }
         if (string.IsNullOrWhiteSpace(index) || !IndexName().IsMatch(index) ||
             !Uri.TryCreate(config["Ai:SearchEndpoint"], UriKind.Absolute, out var endpoint) ||
             endpoint.Scheme != Uri.UriSchemeHttps || !endpoint.Host.EndsWith(".search.windows.net", StringComparison.OrdinalIgnoreCase) ||
@@ -164,8 +187,16 @@ internal static partial class TargetPublicSearch
         if (kind is not ("standard_word" or "standard_term") || skip < 0 || top is < 1 or > 100)
             throw new ArgumentException("Invalid dictionary request.");
         var config = context.RequestServices.GetRequiredService<IConfiguration>();
+        if (!config.GetValue("Ai:SearchEnabled", true)) return new("disabled", 0, []);
+        if (AiChatCompletion.IsLocal(config))
+        {
+            var result = await LocalReferenceSearch.PublicAsync(context, kind, query, skip, top, exact);
+            return result.Rows.Any(row => Text(row, "reference_type") != kind || !CorrectEdition(row) ||
+                string.IsNullOrWhiteSpace(Text(row, "reference_id")) || string.IsNullOrWhiteSpace(Text(row, "label")))
+                ? new("version_mismatch", 0, []) : result;
+        }
         var index = config["Ai:SearchIndex"];
-        if (!config.GetValue("Ai:SearchEnabled", true) || string.IsNullOrWhiteSpace(index) || !IndexName().IsMatch(index) ||
+        if (string.IsNullOrWhiteSpace(index) || !IndexName().IsMatch(index) ||
             !Uri.TryCreate(config["Ai:SearchEndpoint"], UriKind.Absolute, out var endpoint) ||
             endpoint.Scheme != Uri.UriSchemeHttps || !endpoint.Host.EndsWith(".search.windows.net", StringComparison.OrdinalIgnoreCase) ||
             !endpoint.IsDefaultPort || !string.IsNullOrEmpty(endpoint.UserInfo) || endpoint.PathAndQuery != "/" || endpoint.Fragment.Length != 0)
@@ -222,9 +253,15 @@ internal static partial class TargetPublicSearch
 
     internal static string? Text(JsonElement item, string key) => item.ValueKind == JsonValueKind.Object &&
         item.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-    static bool IsExact(PublicSearchCandidate candidate, string? text) => text is not null &&
-        (Equal(candidate.LogicalName, text) || DirectCsvNative.FindPublicTerm(candidate.CandidateId[Prefix.Length..])!
-            .Aliases.Contains(text, StringComparer.OrdinalIgnoreCase));
+    static bool IsExact(PublicSearchCandidate candidate, string? text, bool local)
+    {
+        if (text is null) return false;
+        var aliases = DirectCsvNative.FindPublicTerm(candidate.CandidateId[Prefix.Length..])!.Aliases;
+        return local
+            ? aliases.Append(candidate.LogicalName).Any(value => MapsDictionaryEndpoints.ComparisonKey(value) ==
+                MapsDictionaryEndpoints.ComparisonKey(text))
+            : Equal(candidate.LogicalName, text) || aliases.Contains(text, StringComparer.OrdinalIgnoreCase);
+    }
     static bool Equal(string? a, string? b) => StringComparer.OrdinalIgnoreCase.Equals(a, b);
     static string Quote(string value) => "'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
     sealed class SearchFailure(string code) : Exception { internal string Code { get; } = code; }

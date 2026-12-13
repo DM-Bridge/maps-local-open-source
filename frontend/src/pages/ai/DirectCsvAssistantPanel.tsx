@@ -99,7 +99,7 @@ export function DirectCsvAssistantPanel({ result, focus, onChoose }: { result: D
           <span className="maps-agent-avatar" aria-hidden="true"><AgentMark size={26} /></span>
           <div className="maps-agent-turn-body">
             <div className="maps-agent-answer">{turn.answer.answer}</div>
-            {turn.answer.modelUsed && <small>Azure OpenAI 생성 설명 · 승인 아님</small>}
+            {turn.answer.modelUsed && <small>AI 생성 설명</small>}
             {turn.answer.evidence.length > 0 && <ul aria-label="답변 근거">
               {turn.answer.evidence.map((item, itemIndex) =>
                 <li key={itemIndex}>{item.detail}{item.version && ` · ${item.version}`}</li>)}

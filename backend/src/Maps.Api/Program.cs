@@ -129,6 +129,8 @@ builder.Services.AddHttpClient("maps-openai-public", client => client.Timeout = 
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient("maps-ollama", client => client.Timeout = Timeout.InfiniteTimeSpan)
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false });
+builder.Services.AddHttpClient("maps-local-search", client => client.Timeout = TimeSpan.FromSeconds(45))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false });
 builder.Services.AddHttpClient("maps-search", client => client.Timeout = TimeSpan.FromSeconds(10))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<BronzeSnapshotService>();
@@ -234,6 +236,7 @@ builder.Services.AddSwaggerGen();
 
 // 2026-12-11(금) [Azure · Fabric 없이 로컬 worker로 동작하게 하려고] Local:WorkerUrl 설정이 있으면 로컬 구현으로 바꾸는 등록 추가
 builder.Services.AddLocalWorker(builder.Configuration);
+builder.Services.AddLocalAiStorage(builder.Configuration);
 
 var app = builder.Build();
 LocalAiMetrics.Enable(app);

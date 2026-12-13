@@ -25,7 +25,7 @@ public static class MapsDictionaryEndpoints
     sealed record Addition(string TableId, string ColumnId, string Origin);
     public sealed record Selection(string ColumnId, string Kind);
     public sealed record Registration(string Revision, string TableId, Selection[] Selections);
-    public sealed record MatchQuery(string[] Queries);
+    public sealed record MatchQuery(string[] Queries, Guid? BatchId = null);
     sealed record RegistrationReceipt(string ColumnId, string Label, string Status, string? SearchStatus = null);
     internal sealed record Row(string Id, string Label, string[] Aliases, string Kind, string Source,
         string? Definition, string? PhysicalName, string? DataType, Guid? CompanyId, string? CompanyName,
@@ -141,6 +141,11 @@ public static class MapsDictionaryEndpoints
         [record.Entry.PhysicalName], record.Entry.Kind, "project_standard", null, record.Entry.PhysicalName,
         record.Entry.DataType, record.CompanyId, record.CompanyName, record.Entry.TargetRevision, record.At);
 
+    internal static async Task<IReadOnlyDictionary<string, Row>> ReadProjectTermsAsync(MapsDbContext db,
+        Guid companyId, CancellationToken ct) => (await ReadAsync(db, companyId, ct))
+        .Where(row => row.Entry.Kind == "standard_term")
+        .ToDictionary(row => $"maps-project-{row.Id:N}", ProjectRow, StringComparer.Ordinal);
+
     static Row PublicRow(JsonElement row, string kind)
     {
         var aliases = row.TryGetProperty("aliases", out var values) && values.ValueKind == JsonValueKind.Array
@@ -208,8 +213,15 @@ public static class MapsDictionaryEndpoints
             request.Queries.Any(q => q is null || q.Length is < 1 or > 120 || q.Any(char.IsControl)))
             return Error(400, "INVALID_DICTIONARY_QUERY");
         var queries = request.Queries.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var records = await ReadAsync(db, null, ct);
-        var lookup = await ProjectDictionarySearch.LookupAsync(context, queries);
+        Guid? companyId = null;
+        if (request.BatchId is { } batchId)
+        {
+            companyId = await db.Batches.AsNoTracking().Where(batch => batch.Id == batchId && batch.RejectedAt == null)
+                .Select(batch => (Guid?)batch.CompanyId).SingleOrDefaultAsync(ct);
+            if (companyId is null) return Error(404, "BATCH_NOT_FOUND");
+        }
+        var records = await ReadAsync(db, companyId, ct);
+        var lookup = await ProjectDictionarySearch.LookupAsync(context, queries, records.Select(row => row.CompanyId).Distinct().ToArray());
         return Results.Ok(queries.Select(query =>
         {
             // SQL remains authoritative for active registrations and exact matches.

@@ -103,7 +103,9 @@ export function AiAgentPanel({ viewOnly, onNotice, externalPrompt }: {
       const local = command === 'ddl'
         ? { text: '현재 표의 SQL 미리보기입니다.', code: syntheticFullTargetDdl(flow.physicalName, flow.columns) }
         : command === 'help' ? { text: `예: "추천해줘"는 후보 1개, "${sourcePrompt}"는 특정 Source의 후보 1개, "전체 컬럼 추천해줘"는 모든 Source의 후보 목록을 보여줍니다. "왜 추천했어?" 같은 후속 질문도 가능합니다. @는 컬럼 선택, /는 기능 메뉴입니다.` } : null;
-      const reply = local ?? await flow.ask('target', value, controller.signal);
+      const reply = local ?? await flow.ask('target', value, controller.signal, undefined, text => {
+        if (!controller.signal.aborted) flow.updateTurn('target', assistantId, { text });
+      });
       if (!reply || controller.signal.aborted) return;
       flow.updateTurn('target', assistantId, { ...reply, text: maskAgentText(reply.text), pending: false });
       if ('proposals' in reply) setPicked(prev => ({ ...prev,
@@ -232,7 +234,7 @@ export function AiAgentPanel({ viewOnly, onNotice, externalPrompt }: {
           <span className="maps-agent-avatar" aria-hidden="true"><AgentMark size={30} /></span>
           <div className="maps-agent-turn-body">
             <span className="maps-agent-name">MAPS 에이전트</span>
-            {turn.pending ? <p className="maps-agent-thinking">답변을 준비하고 있어요…</p> : <>
+            {turn.pending ? <p className="maps-agent-thinking" role="status">{turn.text || '답변을 준비하고 있어요…'}</p> : <>
               <div className="maps-agent-bubble">
                 <div className="maps-agent-answer">{turn.text}</div>
                 {turn.code && <pre className="maps-agent-ddl">{turn.code}</pre>}

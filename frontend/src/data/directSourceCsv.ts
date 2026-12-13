@@ -192,6 +192,8 @@ export type DirectCsvQuestionContext = { customerMetadata?: string; businessDefi
   preferredSourceId?: string;
   excludedSourceIds?: string[];
   recentTurns?: Array<{ role: 'user' | 'assistant'; text: string }>;
+  recommendationSourceIds?: string[];
+  onProgress?: (message: string) => void;
 };
 export type IndependentTargetFields = { physicalName: string; dataType: string };
 export type SearchTargetCandidate = {
@@ -205,7 +207,7 @@ export type PublicTargetSearchOutcome = {
   candidates: SearchTargetCandidate[];
   searched: boolean;
 };
-export type PublicTargetSearchAnswer = { azureSearchUsed: boolean; outcomes: PublicTargetSearchOutcome[] };
+export type PublicTargetSearchAnswer = { azureSearchUsed: boolean; searchUsed?: boolean; outcomes: PublicTargetSearchOutcome[] };
 
 function parseSearchCandidate(value: any, ids: Set<string>, version: string): SearchTargetCandidate {
   const standard = parsePublicStandard(value?.standard);
@@ -213,7 +215,7 @@ function parseSearchCandidate(value: any, ids: Set<string>, version: string): Se
       value.version !== version || typeof value.logicalName !== 'string' || !value.logicalName ||
       value.logicalName.length > 128 || (value.sourceId !== null && !ids.has(value.sourceId)) ||
       !Number.isInteger(value.rank) || value.rank < 1 || value.rank > 8)
-    throw new Error('Azure AI Search 공공표준 후보를 확인하지 못했어요.');
+    throw new Error('공공표준 검색 후보를 확인하지 못했어요.');
   return { sourceId: value.sourceId, candidateId: value.candidateId, version, logicalName: value.logicalName, standard, rank: value.rank };
 }
 
@@ -227,10 +229,11 @@ export function createPublicTargetSearchApi(base: string, auth: () => Promise<Re
         preferredSourceId: context.preferredSourceId, excludedSourceIds: context.excludedSourceIds,
         columnContexts: context.columnContexts }),
     });
-    if (!response.ok) throw new Error('Azure AI Search 공공표준 응답을 확인하지 못했어요.');
+    if (!response.ok) throw new Error('공공표준 검색 응답을 확인하지 못했어요.');
     const value = await response.json();
     if (value?.mode !== 'public_target_search' || value.previewId !== result.previewId || value.revision !== result.revision ||
-        typeof value.azureSearchUsed !== 'boolean' || !Array.isArray(value.outcomes) ||
+        typeof value.azureSearchUsed !== 'boolean' ||
+        (value.searchUsed !== undefined && typeof value.searchUsed !== 'boolean') || !Array.isArray(value.outcomes) ||
         value.outcomes.length > (scope === '__all__' ? result.standardization.length : 1))
       throw new Error('선택한 Source의 공공표준 검색 응답과 일치하지 않아요.');
     const ids = new Set(result.standardization.map(row => row.id));
@@ -249,9 +252,9 @@ export function createPublicTargetSearchApi(base: string, auth: () => Promise<Re
         throw new Error('공공표준 후보의 Source 연결을 확인하지 못했어요.');
       return { sourceId: entry.sourceId, status: entry.status, candidates, searched: entry.searched };
     });
-    if (value.azureSearchUsed !== outcomes.some((entry: PublicTargetSearchOutcome) => entry.searched))
+    if ((value.searchUsed ?? value.azureSearchUsed) !== outcomes.some((entry: PublicTargetSearchOutcome) => entry.searched))
       throw new Error('공공표준 검색 실행 여부가 일치하지 않아요.');
-    return { azureSearchUsed: value.azureSearchUsed, outcomes };
+    return { azureSearchUsed: value.azureSearchUsed, searchUsed: value.searchUsed, outcomes };
   };
 }
 
@@ -281,10 +284,41 @@ export type DirectCsvAnswer = {
   evidence: { detail: string; version: string | null }[];
 };
 
-export function createDirectCsvAssistantApi(base: string, auth: () => Promise<Record<string, string>>) {
+async function readAiResponse(response: Response, progress?: (message: string) => void): Promise<{ status: number; value: any }> {
+  if (!progress || !response.ok || !response.headers.get('content-type')?.startsWith('application/x-ndjson') || !response.body)
+    return { status: response.status, value: await response.json().catch(() => null) };
+  const reader = response.body.getReader();
+  let buffer = '';
+  const decoder = new TextDecoder();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error('AI 응답 스트림이 결과를 반환하기 전에 끝났어요.');
+      buffer += decoder.decode(value, { stream: true });
+      if (buffer.length > 1_000_000) throw new Error('AI 응답이 지원하는 크기를 초과했어요.');
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines.filter(Boolean)) {
+        const event = JSON.parse(line);
+        if (event?.type === 'result' && Number.isInteger(event.status)) return { status: event.status, value: event.body };
+        if (event?.type !== 'progress') continue;
+        if (event.phase === 'generation') progress('AI 응답을 생성하고 있어요…');
+        if (event.phase === 'batch' && Number.isInteger(event.completed) && Number.isInteger(event.total))
+          progress(`컬럼 추천 검토 ${event.completed}/${event.total}`);
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+export function createDirectCsvAssistantApi(base: string, auth: () => Promise<Record<string, string>>, localAi = false,
+  provider = 'ollama') {
   return async (result: DirectSourceCsvResult, sourceId: string, candidateId: string | null,
     text: string, signal: AbortSignal, context?: DirectCsvQuestionContext): Promise<DirectCsvAnswer> => {
-    const response = await fetch(base + '/api/ai-validation/source-csv/assistant', {
+    const progress = localAi ? context?.onProgress : undefined;
+    const response = await fetch(base + '/api/ai-validation/source-csv/assistant' + (progress ? '/events' : ''), {
       method: 'POST', cache: 'no-store', signal,
       headers: { ...await auth(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ previewId: result.previewId, sourceId, candidateId, text,
@@ -293,13 +327,17 @@ export function createDirectCsvAssistantApi(base: string, auth: () => Promise<Re
         ...(context?.columnContexts?.length ? { columnContexts: context.columnContexts } : {}),
         ...(context?.preferredSourceId ? { preferredSourceId: context.preferredSourceId } : {}),
         ...(context?.excludedSourceIds?.length ? { excludedSourceIds: context.excludedSourceIds } : {}),
+        ...(context?.recommendationSourceIds ? { recommendationSourceIds: context.recommendationSourceIds } : {}),
         ...(context?.recentTurns?.length ? { recentTurns: context.recentTurns } : {}) }),
     });
-    if (response.status === 404) throw new Error('질문할 분석 근거가 없거나 만료됐어요. CSV를 다시 분석해 주세요.');
-    if (response.status === 401 || response.status === 403) throw new Error('질문 API를 사용할 권한이 없어요.');
-    if (response.status === 503) throw new Error('Azure OpenAI 연결이 일시적으로 불가능해요. 서버 설정과 권한을 확인해 주세요.');
-    if (!response.ok) throw new Error('답변을 받지 못했어요. 질문과 연결 상태를 확인해 주세요.');
-    const value = await response.json().catch(() => null);
+    const { status, value } = await readAiResponse(response, progress);
+    if (status === 404) throw new Error('질문할 분석 근거가 없거나 만료됐어요. CSV를 다시 분석해 주세요.');
+    if (status === 401 || status === 403) throw new Error('질문 API를 사용할 권한이 없어요.');
+    if (status === 503) throw new Error(localAi
+      ? (provider === 'openai' ? 'OpenAI 추천을 받지 못했어요. 승인된 배치, 호출 한도와 서버 설정을 확인해 주세요.'
+        : '로컬 AI 모델에 연결하지 못했어요. Ollama와 모델 상태를 확인해 주세요.')
+      : 'Azure OpenAI 연결이 일시적으로 불가능해요. 서버 설정과 권한을 확인해 주세요.');
+    if (status < 200 || status >= 300) throw new Error('답변을 받지 못했어요. 질문과 연결 상태를 확인해 주세요.');
     if (value?.mode !== 'evidence_assistant' || typeof value.modelUsed !== 'boolean' || value.azureSearchUsed !== false ||
         value.previewId !== result.previewId || value.revision !== result.revision ||
         value.referenceVersion !== result.references.public || value.referenceProvider !== result.referenceProvider ||
@@ -315,11 +353,14 @@ export function createDirectCsvAssistantApi(base: string, auth: () => Promise<Re
       throw new Error('선택한 분석의 답변과 근거를 확인하지 못했어요.');
     const bulk = value.bulkRecommendations;
     if (sourceId === '__all__') {
+      const columns = context?.recommendationSourceIds
+        ? result.standardization.filter(column => context.recommendationSourceIds!.includes(column.id))
+        : result.standardization;
       if (!value.modelUsed || !Array.isArray(bulk) || !Array.isArray(result.standardization) ||
-          bulk.length !== result.standardization.length ||
+          bulk.length !== columns.length ||
           !bulk.every((item: BulkReviewRecommendation, index: number) =>
-            item && item.sourceId === result.standardization[index].id &&
-            item.sourceName === result.standardization[index].sourceName &&
+            item && item.sourceId === columns[index].id &&
+            item.sourceName === columns[index].sourceName &&
             ['suggested', 'held'].includes(item.status) &&
             (item.status === 'held' ? item.term === null :
               typeof item.term === 'string' && item.term.length >= 2 && item.term.length <= 40) &&
