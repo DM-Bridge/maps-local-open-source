@@ -551,7 +551,7 @@ function FileReviewPanel({ batchId, onExit, initialTarget, inventoryRows, render
       };
     })() : null;
 
-  const waiting = busy && (!snapshot || recommending);
+  const waiting = busy && operation !== 'save' && (!snapshot || recommending);
   const agent = <MappingAgentFrame running={asking} onClose={() => setAgentOpen(false)}
     reference={<>
       <span className="maps-agent-badge"><AgentIcon name="database" size={13} />매핑 · 현재 서버 판본 근거</span>
@@ -596,10 +596,10 @@ function FileReviewPanel({ batchId, onExit, initialTarget, inventoryRows, render
     <AgentSplitLayout storageKey="mapping" defaultAgentWidth={400} agentOpen={agentOpen} agent={agent}>
       {waiting ? <section className="am-operational-graph" aria-label="컬럼 연결 검토" aria-busy="true">
         <div className="am-unified-graph-heading"><h3>컬럼 연결 검토</h3></div>
-        <WaitingCard ring minHeight={240} title={recommending ? 'AI가 매핑을 추천중입니다....' : 'AI가 추천 중입니다...'} />
+        <WaitingCard ring minHeight={240} title={recommending ? 'AI가 매핑을 추천중입니다....' : '매핑 후보를 확인하는 중입니다...'} />
       </section> : workspace?.editor ?? <section className="am-operational-graph" aria-label="컬럼 연결 검토">
         <div className="am-unified-graph-heading"><h3>컬럼 연결 검토</h3></div>
-        <p role="status">{error ? '매핑 후보를 다시 준비해 주세요.' : '매핑 후보를 확인할 수 없어요.'}</p>
+        <p role="status">{operation === 'save' ? deliveryProgress : error ? '매핑 후보를 다시 준비해 주세요.' : '매핑 후보를 확인할 수 없어요.'}</p>
       </section>}
     </AgentSplitLayout>
     {workspace?.after}
