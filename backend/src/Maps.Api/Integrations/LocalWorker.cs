@@ -74,7 +74,9 @@ public class LocalWorkerClient(HttpClient http)
     public async Task<List<WorkerRow>> QueryAsync(string sql, object? args, CancellationToken ct)
     {
         using var measure = LocalAiMetrics.MeasureCurrent("worker_sql");
-        using var res = await http.PostAsync("query", Json(new { sql, args }), ct);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "query") { Content = Json(new { sql, args }) };
+        MarkSparkLookup(request);
+        using var res = await http.SendAsync(request, ct);
         var text = await res.Content.ReadAsStringAsync(ct);
         if (!res.IsSuccessStatusCode) throw new HttpRequestException($"worker 조회가 실패했어요. {(int)res.StatusCode} {Trim(text)}");
         return ReadRows(text);
@@ -88,15 +90,26 @@ public class LocalWorkerClient(HttpClient http)
             "bronze/schemas" => "worker_bronze_schema",
             _ => "worker_rows",
         });
-        using var res = await http.PostAsync(path, Json(body), ct);
+        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = Json(body) };
+        if (path == "bronze/schemas") MarkSparkLookup(request);
+        using var res = await http.SendAsync(request, ct);
         var text = await res.Content.ReadAsStringAsync(ct);
         if (!res.IsSuccessStatusCode) throw new HttpRequestException($"worker 조회가 실패했어요. {(int)res.StatusCode} {Trim(text)}");
         return ReadRows(text);
     }
 
+    static void MarkSparkLookup(HttpRequestMessage request)
+    {
+        if (LocalAiMetrics.TrackWorkerSparkJobs)
+            request.Headers.Add("X-Maps-Measure-Spark-Jobs", "1");
+    }
+
     static List<WorkerRow> ReadRows(string text)
     {
         using var doc = JsonDocument.Parse(text);
+        if (doc.RootElement.TryGetProperty("sparkJobsObserved", out var jobs) &&
+            jobs.ValueKind == JsonValueKind.Number && jobs.TryGetInt32(out var count) && count >= 0)
+            LocalAiMetrics.RecordWorkerSparkJobs(count);
         var columns = doc.RootElement.GetProperty("columns").EnumerateArray().Select(c => c.GetString() ?? "").ToList();
         return doc.RootElement.GetProperty("rows").EnumerateArray()
             .Select(r => new WorkerRow(r.EnumerateArray().Select((v, i) => (columns[i], v.Clone())).ToDictionary(x => x.Item1, x => x.Item2)))

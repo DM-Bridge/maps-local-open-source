@@ -120,7 +120,13 @@ public class WebMappingResultTests
     sealed class ReviewSilver : ISilverLoadReader
     {
         public IReadOnlyList<SilverLoadRow>? Value { get; set; }
-        public Task<IReadOnlyList<SilverLoadRow>?> GetAsync(Guid batchId, CancellationToken ct) => Task.FromResult(Value);
+        public int HistoryReads { get; private set; }
+        public Func<IReadOnlyList<SilverLoadRow>?>? OnRead { get; set; }
+        public Task<IReadOnlyList<SilverLoadRow>?> GetAsync(Guid batchId, CancellationToken ct)
+        {
+            HistoryReads++;
+            return Task.FromResult(OnRead is null ? Value : OnRead());
+        }
     }
 
     sealed class App : WebApplicationFactory<Program>
@@ -1292,8 +1298,42 @@ public class WebMappingResultTests
 
                 var reference = delivered.Reference!;
                 Assert.Equal(input.Id.ToString("D"), reference.FileId);
-                Assert.NotNull(await executionEvidence.ReadAsync(
-                    reference, CancellationToken.None));
+                var registryReads = app.Schema.RegistryReads;
+                var dqReads = app.Meta.HistoryReads;
+                var silverReads = app.Silver.HistoryReads;
+                Assert.NotNull(await executionEvidence.ReadAsync(reference, CancellationToken.None));
+                Assert.Equal(2, app.Schema.RegistryReads - registryReads);
+                Assert.Equal(2, app.Meta.HistoryReads - dqReads);
+                Assert.Equal(2, app.Silver.HistoryReads - silverReads);
+
+                // Change Silver between the pre-ledger and post-ledger gate.
+                var reads = 0;
+                app.Silver.OnRead = () => ++reads == 1 ? silver : silver.Select(row =>
+                    row.FileId == reference.FileId ? row with { DeltaVersion = row.DeltaVersion + 1 } : row).ToArray();
+                try
+                {
+                    Assert.Null(await executionEvidence.ReadAsync(reference, CancellationToken.None));
+                    Assert.Equal(2, reads);
+                }
+                finally { app.Silver.OnRead = null; }
+
+                // A Source profile change after the first fresh view must be visible at the next gate.
+                var registry = app.Schema.Registry[reference.FileId];
+                app.Silver.OnRead = () =>
+                {
+                    app.Schema.Registry[reference.FileId] = registry with
+                    {
+                        Inferences = registry.Inferences.Select(row => row.Position == 1
+                            ? row with { InferredDataType = "TIMESTAMP" } : row).ToArray(),
+                    };
+                    return silver;
+                };
+                try { Assert.Null(await executionEvidence.ReadAsync(reference, CancellationToken.None)); }
+                finally
+                {
+                    app.Silver.OnRead = null;
+                    app.Schema.Registry[reference.FileId] = registry;
+                }
 
                 var release = await releaseStore.CaptureAsync(
                     reference, CancellationToken.None);

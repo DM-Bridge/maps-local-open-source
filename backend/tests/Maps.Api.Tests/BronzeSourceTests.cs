@@ -22,8 +22,10 @@ public class BronzeSourceTests : IClassFixture<BronzeSourceTests.Factory>
     public class FakeSchemaReader : ISourceSchemaReader
     {
         public Dictionary<string, SchemaRegistryRecords> Registry { get; } = new();
+        public int RegistryReads { get; private set; }
         public Task<SchemaRegistryRecords?> GetRegistryAsync(Guid batchId, string fileId, CancellationToken ct)
         {
+            RegistryReads++;
             if (!Registry.TryGetValue(fileId, out var r)) return Task.FromResult<SchemaRegistryRecords?>(new([], [], []));
             // Mirrors the SQL filter: inference rows are selected by (batch_id, file_id).
             return Task.FromResult<SchemaRegistryRecords?>(r with { Inferences = r.Inferences.Where(i => i.BatchId == batchId.ToString("D")).ToList() });

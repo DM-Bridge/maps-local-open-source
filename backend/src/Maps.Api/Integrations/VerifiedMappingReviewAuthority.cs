@@ -134,7 +134,13 @@ public sealed class VerifiedMappingReviewAuthority(MapsDbContext db, IBronzeRead
 
     public Task<MappingAuthorityResult> CheckAsync(Guid batchId, CancellationToken ct) => CheckAsync(batchId, null, ct);
 
-    public async Task<MappingAuthorityResult> CheckAsync(Guid batchId, Guid? fileId, CancellationToken ct)
+    public Task<MappingAuthorityResult> CheckAsync(Guid batchId, Guid? fileId, CancellationToken ct) =>
+        CheckAsync(batchId, fileId, includeExecutionReview: false, ct);
+
+    internal Task<MappingAuthorityResult> CheckExecutionAsync(Guid batchId, Guid? fileId, CancellationToken ct) =>
+        CheckAsync(batchId, fileId, includeExecutionReview: true, ct);
+
+    async Task<MappingAuthorityResult> CheckAsync(Guid batchId, Guid? fileId, bool includeExecutionReview, CancellationToken ct)
     {
         using var measure = LocalAiMetrics.MeasureCurrent("review_authority");
         try
@@ -187,7 +193,10 @@ public sealed class VerifiedMappingReviewAuthority(MapsDbContext db, IBronzeRead
             if (latest != record.Id || confirmation is null || confirmation.Id != active.Id ||
                 confirmation.Target != active.Target || confirmation.Note != active.Note) return Denied();
             return new(true, new(record.ResultVersion, record.ResultFingerprint, target.Version, target.DocumentFingerprint),
-                MappingReviewScope.Create(source, view, target, design, envelope));
+                MappingReviewScope.Create(source, view, target, design, envelope))
+            {
+                ExecutionReview = includeExecutionReview ? new(active.Id, view, current, envelope.Clone()) : null,
+            };
         }
         catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested)
         {

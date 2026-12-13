@@ -31,8 +31,27 @@ public static class TargetMappingDelivery
         ConfirmedTarget target, TargetDesignSelectionStore.StoredDesign design, IMappingAuthority authority,
         ITargetDocumentReader targets, IMappingResultReader results, ISourceSchemaReader schemas, CancellationToken ct,
         Guid? fileId = null)
+        => (await ReadCoreAsync(db, batch, active, target, design, authority, targets, results, schemas, ct, fileId,
+            forExecution: false))?.Mapping;
+
+    internal static Task<ExecutionMapping?> ReadExecutionAsync(MapsDbContext db, Batch batch, Decision active,
+        ConfirmedTarget target, TargetDesignSelectionStore.StoredDesign design, IMappingAuthority authority,
+        ITargetDocumentReader targets, IMappingResultReader results, ISourceSchemaReader schemas, CancellationToken ct,
+        Guid? fileId) =>
+        ReadCoreAsync(db, batch, active, target, design, authority, targets, results, schemas, ct, fileId, forExecution: true);
+
+    internal sealed record ExecutionMapping(TargetMappingSnapshot Mapping, MappingReviewEvidence? Evidence);
+
+    static async Task<ExecutionMapping?> ReadCoreAsync(MapsDbContext db, Batch batch, Decision active,
+        ConfirmedTarget target, TargetDesignSelectionStore.StoredDesign design, IMappingAuthority authority,
+        ITargetDocumentReader targets, IMappingResultReader results, ISourceSchemaReader schemas, CancellationToken ct,
+        Guid? fileId, bool forExecution)
     {
-        var gate = await authority.CheckAsync(batch.Id, fileId, ct);
+        Task<MappingAuthorityResult> CheckAsync() => forExecution && authority is VerifiedMappingReviewAuthority verifiedAuthority
+            ? verifiedAuthority.CheckExecutionAsync(batch.Id, fileId, ct)
+            : authority.CheckAsync(batch.Id, fileId, ct);
+
+        var gate = await CheckAsync();
         if (!gate.Allowed || gate.Binding is not { } binding ||
             binding.TargetVersion != target.Version || binding.TargetFingerprint != target.DocumentFingerprint)
             return null;
@@ -40,22 +59,28 @@ public static class TargetMappingDelivery
         if (TargetSourceBinding.SelectForMapping(design, fileId) is not { } source) return null;
         if (!Guid.TryParseExact(source.FileId, "D", out var sourceFileId) ||
             !await db.BatchFiles.AsNoTracking().AnyAsync(f => f.BatchId == batch.Id && f.Id == sourceFileId, ct)) return null;
-        var record = await db.MappingResultRecords.AsNoTracking().SingleOrDefaultAsync(r =>
-            r.BatchId == batch.Id && r.ResultVersion == binding.ResultVersion, ct);
-        if (record is null || record.ResultFingerprint != binding.ResultFingerprint ||
-            record.TargetVersion != target.Version || record.TargetFingerprint != target.DocumentFingerprint ||
-            record.StructureFingerprint != target.StructureFingerprint ||
-            !record.ObjectKey.StartsWith(MappingResultRegistrar.KeyPrefix, StringComparison.Ordinal)) return null;
+        async Task<VerifiedResult?> ReadResultAsync()
+        {
+            var record = await db.MappingResultRecords.AsNoTracking().SingleOrDefaultAsync(r =>
+                r.BatchId == batch.Id && r.ResultVersion == binding.ResultVersion, ct);
+            if (record is null || record.ResultFingerprint != binding.ResultFingerprint ||
+                record.TargetVersion != target.Version || record.TargetFingerprint != target.DocumentFingerprint ||
+                record.StructureFingerprint != target.StructureFingerprint ||
+                !record.ObjectKey.StartsWith(MappingResultRegistrar.KeyPrefix, StringComparison.Ordinal)) return null;
+            return await WebResultVerifier.VerifyAsync(batch, active, record, results, targets, schemas, ct);
+        }
 
-        using var verified = await WebResultVerifier.VerifyAsync(batch, active, record, results, targets, schemas, ct);
-        if (verified.Failure != ResultFailure.None) return null;
-        var envelope = verified.Envelope;
+        var review = gate.ExecutionReview;
+        if (review is not null && (review.DecisionId != active.Id || review.Evidence.FileId != source.FileId)) return null;
+        using var verified = review is null ? await ReadResultAsync() : null;
+        if (review is null && verified?.Failure != ResultFailure.None) return null;
+        var envelope = review?.Envelope ?? verified!.Envelope;
         var kind = envelope.GetProperty("kind").GetString();
         if (kind != MappingResultRegistrar.RuleKind && kind != MappingResultRegistrar.AiKind) return null;
         var pin = envelope.GetProperty("source");
         if (pin.GetProperty("file_id").GetString() != source.FileId ||
             pin.GetProperty("revision").GetString() != source.SchemaRevision) return null;
-        var view = await BronzeSourceEndpoints.CurrentViewAsync(batch.Id, source.FileId, schemas, ct);
+        var view = review?.Source ?? await BronzeSourceEndpoints.CurrentViewAsync(batch.Id, source.FileId, schemas, ct);
         if (view is null || view.State != SourceSchemaEvaluator.Ready || view.Revision != source.SchemaRevision ||
             view.SchemaId != pin.GetProperty("schema_id").GetString() ||
             view.SchemaHash != pin.GetProperty("schema_hash").GetString()) return null;
@@ -126,12 +151,16 @@ public static class TargetMappingDelivery
                 !applied.Select(r => (r.TargetTableId!, r.TargetColumnId!)).ToHashSet().SetEquals(expected) ||
                 applied.Any(r => !ColumnMappingDelivery.HasResolvedTransform(r))) return null;
         }
-        var latest = await authority.CheckAsync(batch.Id, fileId, ct);
+        // Re-read mutable authority after reading the ledger. Evidence belongs to this fresh check.
+        var latest = await CheckAsync();
         if (!latest.Allowed || latest.Binding != binding) return null;
-        return new(binding.ResultVersion, binding.ResultFingerprint,
+        if (review is not null && (latest.ExecutionReview is not { } fresh || fresh.DecisionId != active.Id ||
+            fresh.Evidence != review.Evidence || fresh.Source.TypeProfileSha256 != profileHash)) return null;
+        var mapping = new TargetMappingSnapshot(binding.ResultVersion, binding.ResultFingerprint,
             new(source.SystemId, source.TableId, source.FileId, source.SchemaRevision,
                 view.SchemaId!, view.SchemaHash!, source.SourceSystem, source.SourceTable, profileHash),
             "reviewed_metadata_only", ledger.Count, ledger.Count(l => l.Action == MappingLedger.Reject),
             ledger.Select(l => l.Approval.DecisionId).OrderBy(id => id).ToArray(), rules);
+        return new(mapping, latest.ExecutionReview?.Evidence);
     }
 }
