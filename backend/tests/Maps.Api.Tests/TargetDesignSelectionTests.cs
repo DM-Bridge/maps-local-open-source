@@ -35,7 +35,7 @@ public class TargetDesignSelectionTests
             Task.FromResult(Items.TryGetValue(key, out var bytes) ? bytes.ToArray() : null);
     }
 
-    sealed class App(bool enabled = true, bool deliveryEnabled = false) : WebApplicationFactory<Program>
+    sealed class App(bool enabled = true, bool deliveryEnabled = false, bool localMapping = false) : WebApplicationFactory<Program>
     {
         public Guid BatchId { get; } = Guid.NewGuid();
         public Guid CompanyId { get; } = Guid.NewGuid();
@@ -45,7 +45,14 @@ public class TargetDesignSelectionTests
 
         protected override void ConfigureWebHost(IWebHostBuilder b) =>
             b.UseEnvironment("Development").ConfigureAppConfiguration((_, cfg) => cfg.AddInMemoryCollection(
-                new Dictionary<string, string?> { ["Stage12TargetDelivery:AllowWrites"] = deliveryEnabled ? "true" : "false" }))
+                new Dictionary<string, string?>
+                {
+                    ["Stage12TargetDelivery:AllowWrites"] = deliveryEnabled ? "true" : "false",
+                    ["MappingExecution:Enabled"] = localMapping ? "true" : "false",
+                    ["MappingExecution:LocalEnabled"] = localMapping ? "true" : "false",
+                    ["Local:WorkerUrl"] = localMapping ? "http://worker:8090" : null,
+                    ["Local:AiResultsRoot"] = localMapping ? Path.Combine(Path.GetTempPath(), dbName) : null,
+                }))
             .ConfigureServices(s =>
             {
                 foreach (var x in s.Where(x => x.ServiceType.FullName!.Contains("DbContextOptions")).ToList()) s.Remove(x);
@@ -180,6 +187,91 @@ public class TargetDesignSelectionTests
         Assert.Equal(allowed ? secondRevision : firstRevision,
             (await ReadJson(await client.GetAsync(app.Route))).GetProperty("revision").GetString());
         Assert.Equal(history, JsonSerializer.Serialize(await db.MappingExecutionReleases.AsNoTracking().OrderBy(r => r.Id).ToListAsync()));
+        Assert.Equal(before.Count, app.Objects.Items.Count);
+        foreach (var kv in before) Assert.Equal(kv.Value, app.Objects.Items[kv.Key]);
+    }
+
+    [Theory]
+    [InlineData("CANDIDATE_READY", true, true)]
+    [InlineData("CANDIDATE_READY_WITH_QUARANTINE", true, true)]
+    [InlineData("unlocked_candidate", true, true)]
+    [InlineData("CANDIDATE_READY", false, false)]
+    [InlineData("RUNNING", true, false)]
+    [InlineData("FAILED", true, false)]
+    [InlineData("missing_run", true, false)]
+    [InlineData("missing_claim", true, false)]
+    [InlineData("gold_pending", true, false)]
+    [InlineData("remote_package", true, false)]
+    [InlineData("another_approval", true, false)]
+    public async Task Local_target_selection_releases_only_settled_candidate_locks(string state, bool localMapping, bool allowed)
+    {
+        using var app = new App(localMapping: localMapping);
+        using var client = await app.StartAsync();
+        var first = await client.PostAsJsonAsync(app.Route + "/confirm", Body("c1"));
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        var firstRevision = (await ReadJson(first)).GetProperty("revision").GetString()!;
+        var second = await client.PostAsJsonAsync(app.Route + "/confirm",
+            Body("c2", requestId: "second-design", additionalDesign: true));
+        Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+        var secondRevision = (await ReadJson(second)).GetProperty("revision").GetString()!;
+        var before = app.Objects.Items.ToDictionary(kv => kv.Key, kv => kv.Value.ToArray());
+
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MapsDbContext>();
+        var now = DateTime.UtcNow;
+        var release = new MappingExecutionRelease
+        {
+            Id = Guid.NewGuid(), BatchId = app.BatchId, CustomerId = app.CompanyId, FileId = Guid.NewGuid(),
+            Version = Guid.NewGuid(), InputDigest = new string('a', 64), InputJson = "{}", CreatedAt = now,
+            ApprovedAt = now, ActivatedAt = now, ActiveBatchId = app.BatchId,
+            DispatchId = Guid.NewGuid(), DispatchedAt = now, ClaimId = Guid.NewGuid(), ClaimedAt = now,
+            CompletedAt = now, ExecutionStatus = "CANDIDATE_READY",
+            PreparedAt = now, PreparationCode = "package.content.verified.v1",
+            PackageUri = "file:///synthetic/package.json", PackageSha256 = new string('b', 64),
+            GoldMappingRunId = Guid.NewGuid(),
+        };
+        switch (state)
+        {
+            case "CANDIDATE_READY_WITH_QUARANTINE": release.ExecutionStatus = state; break;
+            case "unlocked_candidate": release.ActiveBatchId = null; break;
+            case "RUNNING": release.ExecutionStatus = state; release.CompletedAt = null; break;
+            case "FAILED": release.ExecutionStatus = state; break;
+            case "missing_run": release.GoldMappingRunId = null; break;
+            case "missing_claim": release.ClaimId = null; break;
+            case "gold_pending": release.GoldDispatchId = Guid.NewGuid(); release.GoldStatus = "DISPATCH_RESERVED"; break;
+            case "remote_package": release.PackageUri = "https://example.invalid/package.json"; break;
+            case "another_approval":
+                db.MappingExecutionReleases.Add(new MappingExecutionRelease
+                {
+                    Id = Guid.NewGuid(), BatchId = app.BatchId, CustomerId = app.CompanyId, FileId = Guid.NewGuid(),
+                    Version = Guid.NewGuid(), InputDigest = new string('c', 64), InputJson = "{}", CreatedAt = now,
+                    ApprovedAt = now,
+                });
+                break;
+        }
+        db.MappingExecutionReleases.Add(release);
+        await db.SaveChangesAsync();
+        var history = JsonSerializer.Serialize(release);
+        var version = release.Version;
+        var hadLock = release.ActiveBatchId is not null;
+        var selection = await client.PostAsync(app.Route + "/select/" + secondRevision, null);
+        Assert.Equal(allowed ? HttpStatusCode.NoContent : HttpStatusCode.Conflict, selection.StatusCode);
+        Assert.Equal(allowed ? secondRevision : firstRevision,
+            (await ReadJson(await client.GetAsync(app.Route))).GetProperty("revision").GetString());
+        var stored = await db.MappingExecutionReleases.AsNoTracking().SingleAsync(row => row.Id == release.Id);
+        if (allowed)
+        {
+            Assert.Null(stored.ActiveBatchId);
+            if (hadLock) Assert.NotEqual(version, stored.Version);
+            else Assert.Equal(version, stored.Version);
+            Assert.False(await new ExecutionReleaseStore(db, null!).HasOtherActiveReleaseAsync(app.BatchId, Guid.NewGuid(), default));
+            Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsync(app.Route + "/select/" + firstRevision, null)).StatusCode);
+            Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsync(app.Route + "/select/" + secondRevision, null)).StatusCode);
+            // Only lock and concurrency token may change; the completed output identity stays pinned.
+            stored.ActiveBatchId = release.ActiveBatchId;
+            stored.Version = version;
+        }
+        Assert.Equal(history, JsonSerializer.Serialize(stored));
         Assert.Equal(before.Count, app.Objects.Items.Count);
         foreach (var kv in before) Assert.Equal(kv.Value, app.Objects.Items[kv.Key]);
     }
