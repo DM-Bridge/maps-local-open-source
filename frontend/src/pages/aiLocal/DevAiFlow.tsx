@@ -366,13 +366,13 @@ function useFlowState() {
     const queries = [...new Set((scope === '__all__' ? result.standardization.map(row => row.sourceName) :
       [concept, preferred?.sourceName].filter((value): value is string => !!value))
       .map(value => value.trim()).filter(value => value.length > 0 && value.length <= 120))].slice(0, 64);
-    const independent = localMode ? undefined : provider.directCsvAssistant!(result, scope, null, text, signal, details)
-      .then(value => ({ value }), () => ({ value: null }));
-    const [publicReply, projectReply] = await Promise.allSettled([
+    // Keep dictionary evidence and autonomous AI recommendations independent.
+    const [publicReply, projectReply, independentReply] = await Promise.allSettled([
       provider.publicTargetSearch?.(result, scope, text, signal, details),
       queries.length && (!localMode || result.source?.batchId)
         ? provider.publicTermSnapshot?.matches(queries, signal, localMode ? result.source?.batchId : undefined)
         : Promise.resolve([] as DictionaryMatch[]),
+      provider.directCsvAssistant!(result, scope, null, text, signal, details),
     ]);
     const projectMatches = projectReply.status === 'fulfilled' ? projectReply.value ?? [] : [];
     const normalize = (value: string) => value.trim().normalize('NFKC').toUpperCase();
@@ -403,15 +403,7 @@ function useFlowState() {
       ? '프로젝트표준 AI Search 상태를 확인해 주세요.' : '';
 
     const search = publicReply.status === 'fulfilled' ? publicReply.value ?? null : null;
-    const unresolved = scope === '__all__' ? result.standardization.filter(row =>
-      !search?.outcomes.some(outcome => outcome.candidates.some(candidate => candidate.sourceId === row.id)) &&
-      projectProposals.filter(proposal => proposal.sourceId === row.id).length !== 1).map(row => row.id) : undefined;
-    const alreadySuggested = search?.outcomes.some(outcome => outcome.candidates.length > 0) === true ||
-      projectProposals.length === 1;
-    const needsModel = unresolved ? unresolved.length > 0 : !alreadySuggested;
-    const answer = independent ? (await independent).value : needsModel && !signal.aborted
-      ? await provider.directCsvAssistant!(result, scope, null, text, signal, { ...details, recommendationSourceIds: unresolved })
-        .catch(() => null) : null;
+    const answer = independentReply.status === 'fulfilled' ? independentReply.value : null;
     const fallbackIds = new Set(search?.outcomes.filter(item =>
       ['disabled', 'permission_denied', 'version_mismatch', 'unavailable'].includes(item.status)).map(item => item.sourceId));
     const searchText = !search ? '공공표준 검색 응답을 확인하지 못했습니다.'
@@ -430,7 +422,7 @@ function useFlowState() {
         };
         return `공공표준 추천${name ? ` · ${name}` : ''} · ${messages[outcome.status]}`;
       }).join('\n');
-    return { answer, modelNeeded: !localMode || needsModel,
+    return { answer, modelNeeded: true,
       search, searchText: [searchText, projectText].filter(Boolean).join('\n'), fallbackIds,
       searchProposals: [...publicProposals(result, search), ...projectProposals] };
   }
