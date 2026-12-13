@@ -131,6 +131,27 @@ public sealed class OpenAiResponsesProviderTests : IDisposable
         Assert.Equal(2, handler.Calls);
     }
 
+    [Fact]
+    public void DefaultCallLimitsAllowMoreThanTwelveReservationsAndRetainCostCaps()
+    {
+        var settings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Local:AiResultsRoot"] = root,
+        }).Build();
+        var context = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new(ClaimTypes.Role, Roles.Admin), new(ClaimTypes.Name, "fixture")], "test")),
+        };
+        var budget = new OpenAiBudget(settings);
+        for (var i = 0; i < 100; i++)
+            Assert.True(budget.TryReserve(context, 0.0001m));
+        Assert.False(budget.TryReserve(context, 0.0001m));
+
+        context.User = new ClaimsPrincipal(new ClaimsIdentity([new(ClaimTypes.Role, Roles.Admin), new(ClaimTypes.Name, "fixture-2")], "test"));
+        Assert.True(budget.TryReserve(context, 0.0001m));
+        Assert.False(budget.TryReserve(context, 0.03m));
+    }
+
     [Theory]
     [InlineData("incomplete", "output_text")]
     [InlineData("completed", "refusal")]

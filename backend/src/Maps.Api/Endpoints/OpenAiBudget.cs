@@ -32,8 +32,8 @@ internal sealed class OpenAiBudget(IConfiguration settings)
             if (usage?.Month != month) usage = new(month, day, 0, 0, 0, new(StringComparer.Ordinal));
             if (usage.Day != day) usage = usage with { Day = day, DailyUsd = 0, DailyActors = new(StringComparer.Ordinal) };
             var actorCalls = usage.DailyActors.GetValueOrDefault(actor);
-            if (usage.MonthlyCalls >= settings.GetValue("Ai:OpenAiMonthlyCalls", 12) ||
-                actorCalls >= settings.GetValue("Ai:OpenAiDailyCallsPerUser", 12) ||
+            if (usage.MonthlyCalls >= settings.GetValue("Ai:OpenAiMonthlyCalls", 1000) ||
+                actorCalls >= settings.GetValue("Ai:OpenAiDailyCallsPerUser", 100) ||
                 usage.MonthlyUsd + maximumUsd > settings.GetValue("Ai:OpenAiMonthlyUsd", 0.03m) ||
                 usage.DailyUsd + maximumUsd > settings.GetValue("Ai:OpenAiDailyUsd", 0.03m)) return false;
 
