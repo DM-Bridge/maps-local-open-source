@@ -199,18 +199,24 @@ def health():
 
 
 def hybrid(conn, kind, customer, text, vector, skip, top):
+    # The public and project scopes use separate indexable predicates.
+    customer_filter = "customer_id IS NULL" if customer is None else "customer_id = %(customer)s::uuid"
     return conn.execute(f"""
         WITH scope AS NOT MATERIALIZED (
-          SELECT * FROM reference_entry WHERE reference_type=%(kind)s AND customer_id IS NOT DISTINCT FROM %(customer)s::uuid
+          SELECT * FROM reference_entry WHERE reference_type=%(kind)s AND {customer_filter}
         ), exact AS (
           SELECT reference_id FROM scope WHERE normalized_names @> ARRAY[%(exact)s]
-        ), lexical AS (
-          SELECT reference_id, row_number() OVER (ORDER BY word_similarity(%(lexical)s,searchable) DESC,reference_id) AS rank
+        ), lexical_top AS (
+          SELECT reference_id, word_similarity(%(lexical)s,searchable) AS similarity
           FROM scope WHERE %(lexical)s <%% searchable
-          ORDER BY rank LIMIT 100
+          ORDER BY similarity DESC,reference_id LIMIT 100
+        ), lexical AS (
+          SELECT reference_id, row_number() OVER (ORDER BY similarity DESC,reference_id) AS rank FROM lexical_top
+        ), semantic_top AS (
+          SELECT reference_id, embedding <=> %(vector)s::vector AS distance
+          FROM scope ORDER BY distance,reference_id LIMIT 100
         ), semantic AS (
-          SELECT reference_id, row_number() OVER (ORDER BY embedding <=> %(vector)s::vector,reference_id) AS rank
-          FROM scope ORDER BY rank LIMIT 100
+          SELECT reference_id, row_number() OVER (ORDER BY distance,reference_id) AS rank FROM semantic_top
         ), signals AS (
           SELECT reference_id, 1.0 AS score FROM exact UNION ALL
           SELECT reference_id, 1.0 / (60 + rank) FROM lexical UNION ALL
