@@ -1,0 +1,6 @@
+**
+!ai-search/requirements.txt
+!ai-search/main.py
+!ai-search/schema.sql
+!ai-search/PublicWords.json.gz
+!backend/src/Maps.Api/Integrations/PublicTerms.json.gz
