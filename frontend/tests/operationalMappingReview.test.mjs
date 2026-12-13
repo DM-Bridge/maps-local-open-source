@@ -41,7 +41,10 @@ test('COPY follows the Target string allowlist regardless of Source type', () =>
     assert.throws(() => request(type, 'COPY'), /COPY/);
   for (const type of ['INT', 'DOUBLE', 'DECIMAL(18,2)', 'BOOLEAN', 'CHAR(20)'])
     assert.deepEqual(JSON.parse(request(type, 'unresolved').transformationRule), { op: 'unresolved', args: {} });
-  assert.throws(() => request('INT', 'cast'));
+  for (const type of ['INT', 'INTEGER', 'LONG', 'BIGINT', 'DOUBLE'])
+    assert.deepEqual(JSON.parse(request(type, 'cast').transformationRule), { op: 'cast', args: {} });
+  for (const type of ['DECIMAL(18,2)', 'DATE', 'BOOLEAN', 'VARCHAR(20)'])
+    assert.throws(() => request(type, 'cast'));
   assert.throws(() => request('BOOLEAN', 'parse_boolean'));
 });
 

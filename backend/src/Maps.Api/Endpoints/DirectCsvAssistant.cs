@@ -514,9 +514,11 @@ internal static class DirectCsvAssistant
         var result = preview.Result;
         if (!result.TryGetProperty("mapping", out var mapping) || mapping.ValueKind != JsonValueKind.Object)
             return Error(409, "MAPPING_PREVIEW_REQUIRED");
+        await SetRecommendationScopeAsync(context, preview, id);
 
         // 2026-11-24(Tue) [ResultVersion and ResultFingerprint for the real recommendation] only results tied to a batch are registered; direct CSV previews keep the old behaviour
         var bound = BoundSource(result);
+        if (bound is { } batchSource) OpenAiResponsesProvider.BindBatch(context, batchSource.BatchId);
         if (bound is not null && request.RequestId is { } retryId)
         {
             if (!TargetEndpoints.Id(retryId)) return Error(400, "INVALID_MAPPING_REQUEST");
@@ -557,7 +559,8 @@ internal static class DirectCsvAssistant
                 return Error(503, "AZURE_OPENAI_UNAVAILABLE");
             try
             {
-                answers = await AzureOpenAiMappingSuggestionAssistant.GenerateAsync(context, unusedSources, unmatchedTargets);
+                answers = await AzureOpenAiMappingSuggestionAssistant.GenerateAsync(context, unusedSources, unmatchedTargets,
+                    await LocalCompanyAsync(context, result));
                 modelUsed = true;
             }
             catch (AzureEvidenceUnavailableException) { return Error(503, "AZURE_OPENAI_UNAVAILABLE"); }

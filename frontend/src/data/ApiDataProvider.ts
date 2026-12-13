@@ -183,7 +183,7 @@ export function createApiProvider(
     directCsvAssistant: allowDirectCsv ? createDirectCsvAssistantApi(baseUrl, authHeaders, localAi, aiProvider) : undefined,
     directSourceCsv: allowDirectCsv ? createDirectSourceCsvApi(baseUrl, authHeaders) : undefined,
     bronzeSources: allowDirectCsv ? createBronzeSourceApi(baseUrl, authHeaders) : undefined,
-    getAiMappingSuggestions: allowDirectCsv ? createAiMappingSuggestionsApi(baseUrl, authHeaders) : undefined,
+    getAiMappingSuggestions: allowDirectCsv ? createAiMappingSuggestionsApi(baseUrl, authHeaders, localAi, aiProvider) : undefined,
     // 2026-11-23(월) [관리자가 타겟 설계를 서버에 확정하려고] 타겟 확정 · 조회 · 취소 연결 추가
     targetConfirm: role === 'admin' ? createTargetConfirmApi(baseUrl, authHeaders) : undefined,
     // 2026-11-26(목) [타겟 설계가 끝나기 전에는 AI 매핑을 잠그려고] 조회자도 읽을 수 있는 타겟 확정 여부 조회 추가

@@ -163,7 +163,7 @@ export function SourceMappingPanel({ api, design, onSaved }: {
       await api.publishSourceMapping(batchId, revision, controller.signal);
       if (!controller.signal.aborted) setDeliveryRefresh(value => value + 1);
     } catch (reason) {
-      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'OneLake 전달을 확인하지 못했어요.');
+      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : '타겟모델과 매핑 저장을 확인하지 못했어요.');
     } finally {
       if (!controller.signal.aborted) setBusy(false);
     }
@@ -175,7 +175,7 @@ export function SourceMappingPanel({ api, design, onSaved }: {
       : design.mappingCurrent ? '현재 Silver 판본으로 승인한 매핑이 있어요.' : '추천 또는 직접 선택한 컬럼과 변환을 검토해 주세요.'}</p>
     {aiBusy && <p role="status">AI가 매핑을 추천 중입니다...</p>}
     {aiError && <p role="alert">{aiError}</p>}
-    {aiSuggestions && <p role="status">Azure OpenAI 추천 · 검토 전 후보</p>}
+    {aiSuggestions && <p role="status">AI 추천 · 검토 전 후보</p>}
     {join && design.silverReady && design.isActive && design.mappings === null &&
       <button type="button" className="maps-local-button" disabled={aiBusy || busy || executing}
         onClick={() => setAiRetry(value => value + 1)}>AI 추천 다시 시도</button>}
@@ -233,16 +233,16 @@ export function SourceMappingPanel({ api, design, onSaved }: {
     {design.mappingCurrent && !design.isActive && <button type="button" className="maps-local-button" disabled={busy}
       onClick={() => void activate()}>이 판본을 실행 대상으로 선택</button>}
     {design.mappingCurrent && !design.executionEnabled && <p role="status">이 환경에서 다중 원본 실행이 아직 활성화되지 않았어요.</p>}
-    {design.mappingCurrent && design.isActive && design.executionEnabled && <>
+    {design.mappingCurrent && design.isActive && (design.executionEnabled || design.deliveryEnabled) && <>
       <button type="button" className="maps-local-button" disabled={busy || executing || !sameMappings}
         onClick={() => void publish()}>타겟모델·매핑 저장</button>
-      {deliveryRefresh > 0 && <p role="status">OneLake에 저장한 타겟모델과 매핑을 확인했어요.</p>}
-      <MappingExecutionPanel batchId={batchId} targetVersion={revision} reviewKey={revision} deliveryRefresh={deliveryRefresh}
+      {deliveryRefresh > 0 && <p role="status">저장한 타겟모델과 매핑을 확인했어요.</p>}
+      {design.executionEnabled ? <MappingExecutionPanel batchId={batchId} targetVersion={revision} reviewKey={revision} deliveryRefresh={deliveryRefresh}
         onWorkingChange={setExecuting}
         disabled={busy || !sameMappings} verifyReview={async () => {
           const current = await api.getSourceJoin(batchId, revision, new AbortController().signal);
           return current.batchId === batchId && current.revision === revision && current.isActive &&
             current.executionEnabled && current.mappingCurrent;
-        }}/></>}
+        }}/> : <button type="button" className="maps-local-button dark" disabled>매핑엔진실행</button>}</>}
   </section>;
 }

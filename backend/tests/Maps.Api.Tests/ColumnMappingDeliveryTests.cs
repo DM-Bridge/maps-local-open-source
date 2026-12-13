@@ -65,7 +65,10 @@ public class ColumnMappingDeliveryTests
     [InlineData("DATE", "COPY", "{\"op\":\"COPY\"}", null, null)]
     [InlineData("TIMESTAMP", "COPY", "{\"op\":\"identity\",\"args\":{}}", null, null)]
     [InlineData("VARCHAR(20)", "LOOKUP", null, null, null)]
-    [InlineData("INT", "FORMAT", "{\"op\":\"cast\",\"args\":{}}", null, null)]
+    [InlineData("INT", "FORMAT", "{\"op\":\"cast\",\"args\":{}}", "cast", null)]
+    [InlineData("BIGINT", "FORMAT", "{\"op\":\"cast\",\"args\":{}}", "cast", null)]
+    [InlineData("BIGINT", "FORMAT", "{\"op\":\"cast\",\"args\":{\"to\":\"INT\"}}", null, null)]
+    [InlineData("DECIMAL(18,2)", "FORMAT", "{\"op\":\"cast\",\"args\":{}}", null, null)]
     [InlineData("BOOLEAN", "FORMAT", "{\"op\":\"parse_boolean\",\"args\":{}}", null, null)]
     public void Only_explicit_supported_arguments_are_projected(string target, string process, string? text, string? operation, string? format)
     {

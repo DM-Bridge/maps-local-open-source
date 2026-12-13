@@ -80,7 +80,8 @@ public static partial class TargetEndpoints
                 silverReady = pins is not null,
                 mappingCurrent = pins is not null && design.Policy.Mapping?.EvidenceDigest == MultiSourceMapping.Digest(pins),
                 isActive = active?.Id == design.Decision.Id,
-                executionEnabled = settings.GetValue<bool>("MappingExecution:MultiSourceEnabled"),
+                executionEnabled = !LocalAiStorage.Configured(settings) && settings.GetValue<bool>("MappingExecution:MultiSourceEnabled"),
+                deliveryEnabled = LocalAiStorage.Configured(settings) && settings.GetValue<bool>("Stage12TargetDelivery:AllowWrites"),
                 targetColumns = table.Columns.Select(column => new { id = column.ColumnId, column.Name,
                     dataType = selection.Columns?.SingleOrDefault(item => item.ColumnId == column.ColumnId)?.DataType,
                     primaryKey = column.ColumnId == selection.PrimaryKeyColumnId }),
@@ -134,8 +135,10 @@ public static partial class TargetEndpoints
                 return Conflict("MAPPING_AI_SCOPE_LIMIT", "Up to 64 Source and Target columns are supported.");
             if (!AzureOpenAiEvidenceAssistant.IsEnabled(context.RequestServices.GetRequiredService<IConfiguration>()))
                 return Results.Json(new { code = "AZURE_OPENAI_UNAVAILABLE" }, statusCode: 503);
+            OpenAiResponsesProvider.BindBatch(context, batch.Id);
+            LocalAiRecommendationCache.Scope(context, $"{batch.CompanyId:N}:{batch.Id:N}:{design.Decision.Id:N}:{MultiSourceMapping.Digest(pins)}");
             var answers = await AzureOpenAiMappingSuggestionAssistant.GenerateAsync(context,
-                fields.Select(f => f.Candidate).ToArray(), targetColumns);
+                fields.Select(f => f.Candidate).ToArray(), targetColumns, batch.CompanyId);
             var latest = await LoadJoinDesignAsync(db, batch, revision, targets, ct);
             var latestActive = await ActiveAsync(db, batchId, ct);
             var latestPins = latest is null ? null : await MultiSourceMapping.ReadPinsAsync(batch, latest.Policy, schemas, evidence, ct);

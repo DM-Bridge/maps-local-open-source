@@ -173,6 +173,25 @@ def bronze_tables(batch_id: str) -> dict:
     return {"columns": ["name", "source_file_name", "row_count", "columns"], "rows": rows}
 
 
+def bronze_schemas(file_ids: list[str]) -> dict:
+    # The API has already matched these immutable file IDs to its SQL batch inventory.
+    if not isinstance(file_ids, list) or not 0 < len(file_ids) <= 32:
+        raise ValueError("Invalid file selection")
+    session = spark()
+    database = "LH_MAPS_Bronze__dbo"
+    rows = []
+    for file_id in file_ids:
+        key = uuid.UUID(file_id)
+        if str(key) != file_id or not key.int:
+            raise ValueError("Invalid file ID")
+        name = f"bronze_file_{key.hex}"
+        if session.catalog.tableExists(f"{database}.{name}"):
+            columns = session.table(f"{database}.{name}").columns
+            if {"__maps_meta_batch_id", "__maps_meta_file_id"} <= set(columns):
+                rows.append([file_id, name, "\x1f".join(col for col in columns if not col.startswith("__maps_meta_"))])
+    return {"columns": ["file_id", "name", "columns"], "rows": rows}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
@@ -210,6 +229,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(202, {"run_id": start_run(parts[1], body)["run_id"]})
             if parts == ["bronze", "tables"]:
                 return self.send_json(200, bronze_tables(str(body["batch_id"])))
+            if parts == ["bronze", "schemas"]:
+                return self.send_json(200, bronze_schemas(body["file_ids"]))
             if parts == ["query"]:
                 return self.send_json(200, query(body["sql"], body.get("args")))
         except (KeyError, ValueError, json.JSONDecodeError) as exc:

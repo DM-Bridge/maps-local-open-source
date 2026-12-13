@@ -59,6 +59,7 @@ export function MappingAgentPanel({ table, focusId, canReview, onApplySuggestion
   const [aiResults, setAiResults] = useState<MappingAiSuggestions | null>(null);
   const [aiError, setAiError] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
+  const [aiProgress, setAiProgress] = useState('');
   const aiRequest = useRef<AbortController>();
   const chat = flow.activeChat('mapping');
   const messages = chat?.turns ?? [];
@@ -98,9 +99,11 @@ export function MappingAgentPanel({ table, focusId, canReview, onApplySuggestion
   const askAdditionalMapping = async () => {
     if (!flow.result?.mapping || !provider.getAiMappingSuggestions || aiRequest.current) return;
     const controller = new AbortController();
-    aiRequest.current = controller; setAiBusy(true); setAiError(''); setAiResults(null);
+    aiRequest.current = controller; setAiBusy(true); setAiError(''); setAiResults(null); setAiProgress('');
     try {
-      const result = await provider.getAiMappingSuggestions(flow.result, controller.signal);
+      const result = await provider.getAiMappingSuggestions(flow.result, controller.signal, text => {
+        if (!controller.signal.aborted) setAiProgress(text);
+      });
       if (!controller.signal.aborted) setAiResults(result);
     } catch (error) {
       if (!controller.signal.aborted)
@@ -128,7 +131,9 @@ export function MappingAgentPanel({ table, focusId, canReview, onApplySuggestion
     request.current = controller;
     setBusyRemote(true); setPhase('running');
     try {
-      const reply = await flow.ask('mapping', text, controller.signal, chosen?.sourceColumn ?? undefined);
+      const reply = await flow.ask('mapping', text, controller.signal, chosen?.sourceColumn ?? undefined, progress => {
+        if (!controller.signal.aborted) setSteps([progress]);
+      });
       if (!reply || controller.signal.aborted) return;
       setResponse(maskAgentText(reply.text)); setSteps(reply.steps.map(maskAgentText));
       flow.appendTurn('mapping', { id: mappingTurnId(), role: 'assistant', text: maskAgentText(reply.text), steps: reply.steps.map(maskAgentText), modelUsed: reply.modelUsed }, chatId);
@@ -209,16 +214,17 @@ export function MappingAgentPanel({ table, focusId, canReview, onApplySuggestion
           <strong>규칙 미연결 컬럼 · AI 추가 후보</strong>
           <span className="maps-agent-badge warning">읽기 전용 · 승인·저장 안 함</span>
         </div>
-        <p>기존 규칙 매핑은 유지합니다. 별도 요청 시 미연결 Target과 미사용 Source의 컬럼명·추정 자료형만 Azure AI에 전달합니다.</p>
+        <p>미연결 Target과 미사용 Source의 컬럼 메타데이터를 바탕으로 검토 후보를 찾습니다.</p>
         <button type="button" className="maps-local-button"
           disabled={!provider.getAiMappingSuggestions || !flow.result?.mapping || aiBusy}
           onClick={() => void askAdditionalMapping()}>
-          {aiBusy ? 'AI 추가 후보 확인 중…' : 'Azure AI로 미연결 후보 찾아보기'}
+          {aiBusy ? 'AI 추가 후보 확인 중…' : 'AI로 미연결 후보 찾아보기'}
         </button>
+        {aiBusy && aiProgress && <p role="status">{aiProgress}</p>}
         {aiError && <p role="alert" className="maps-local-alert">{aiError}</p>}
         {aiResults && <div role="status">
           <p>규칙 연결 후보 {aiResults.existingRuleTargets}개 · 규칙 미연결 Target {aiResults.unmatchedTargetCount}개 · AI 추가 제안 {aiResults.suggestedCount}개 (미검증)</p>
-          <p>{aiResults.modelUsed ? 'Azure OpenAI 응답 · 승인 아님' : '미연결 후보가 없어 모델 호출 없음'}</p>
+          <p>{aiResults.modelUsed ? 'AI 응답 · 검토 필요' : '미연결 후보가 없어 모델 호출 없음'}</p>
           {aiResults.suggestions.map(item => <div key={item.targetId} className="maps-agent-diff">
             <span>{item.status === 'suggested' ? (item.sourceColumn ?? '원본 없음') : '판단 보류'}</span>
             <span>→</span><code>{item.targetColumn}</code>
@@ -243,7 +249,7 @@ export function MappingAgentPanel({ table, focusId, canReview, onApplySuggestion
           {item.role === 'assistant'
             ? <div className="maps-mapping-message">
                 <MappingAssistantAnswer text={item.text} />
-                {item.modelUsed === true && <small>Azure OpenAI 생성 설명 · 승인 아님</small>}
+                {item.modelUsed === true && <small>AI 생성 설명</small>}
               </div>
             : <p>{item.text}</p>}
         </div>)}
@@ -251,7 +257,7 @@ export function MappingAgentPanel({ table, focusId, canReview, onApplySuggestion
           <button type="button" className="maps-agent-progress-header" onClick={() => setStepsOpen(open => !open)}><span className={`maps-agent-status-dot${isRunning ? ' pulse' : ''}`} /><strong>매핑 후보 확인 · {'서버 근거'}</strong><span>{isRunning ? '조회 중' : phase === 'stopped' ? '중지됨' : '확인 완료'}</span><span aria-hidden="true">{stepsOpen ? '⌃' : '⌄'}</span></button>
           {stepsOpen && <div className="maps-agent-steps">{steps.map((item, index) => <div key={index}><span>✓</span>{item}</div>)}</div>}
         </section>}
-        {isRunning ? <p className="maps-agent-thinking">DEV 서버 응답을 기다리는 중입니다…</p> : phase === 'stopped' ? <p className="maps-agent-answer">질문을 중지했습니다.</p> : <>
+        {isRunning ? <p className="maps-agent-thinking" role="status">{steps[0] || '서버 응답을 기다리는 중입니다…'}</p> : phase === 'stopped' ? <p className="maps-agent-answer">질문을 중지했습니다.</p> : <>
           {response && target && <div className="maps-agent-apply">
             <div className="maps-agent-apply-head"><strong>선택된 연결 후보</strong><span className="maps-agent-badge warning">검토 필요 · 미검증</span></div>
             <div className="maps-agent-diff"><code>{target.sourceColumn ?? '연결 원본 없음'}</code><span>→</span><code>{target.code}</code></div>

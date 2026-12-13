@@ -252,12 +252,14 @@ public static class MappingResultRegistrar
                     return RegistrationOutcome.Skipped("AZURE_OPENAI_UNAVAILABLE");
                 try
                 {
+                    OpenAiResponsesProvider.BindBatch(recommendation, batch.Id);
+                    LocalAiRecommendationCache.Scope(recommendation, $"{batch.CompanyId:N}:{batch.Id:N}:{source.FileId}:{view.Revision}:{target.DocumentFingerprint}");
                     // Table-qualified names disambiguate identical column names across confirmed tables.
                     var qualified = unmatched.Select(t => t with
                     {
                         Name = bindings.Single(b => b.TargetId == t.Id).TableId + "." + t.Name
                     }).ToArray();
-                    answers = await AzureOpenAiMappingSuggestionAssistant.GenerateAsync(recommendation, unused, qualified);
+                    answers = await AzureOpenAiMappingSuggestionAssistant.GenerateAsync(recommendation, unused, qualified, batch.CompanyId);
                     modelUsed = true;
                 }
                 catch (AzureEvidenceUnavailableException)

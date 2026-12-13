@@ -15,7 +15,16 @@ public interface IBronzeReader
 {
     /// <summary>배치 ID로 적재된 Bronze 테이블을 찾는다. 설정이 없으면 null, 아직 보이는 테이블이 없으면 빈 목록.</summary>
     Task<IReadOnlyList<BronzeTableInfo>?> GetTablesAsync(Guid batchId, CancellationToken ct);
+
+    async Task<IReadOnlyList<BronzeTableSchema>?> GetSelectedSchemasAsync(Guid batchId, IReadOnlyList<string> fileIds, CancellationToken ct)
+    {
+        var tables = await GetTablesAsync(batchId, ct);
+        return tables?.Where(table => table.FileId is { } file && fileIds.Contains(file))
+            .Select(table => new BronzeTableSchema(table.FileId!, table.Name, table.Columns)).ToArray();
+    }
 }
+
+public sealed record BronzeTableSchema(string FileId, string Name, IReadOnlyList<string> Columns);
 
 public class NotConfiguredBronzeReader : IBronzeReader
 {

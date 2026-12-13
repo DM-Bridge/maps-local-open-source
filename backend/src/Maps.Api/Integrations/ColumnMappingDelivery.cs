@@ -99,10 +99,10 @@ public static class ColumnMappingDelivery
                             operation = "identity";
                     }
                     else if (rule.ProcessType == "FORMAT" &&
-                        MappingReviewTransform.TryReadFormatRule(root, rule.TargetDataType, out var dateOperation, out var format) &&
-                        format is not null)
+                        MappingReviewTransform.TryReadFormatRule(root, rule.TargetDataType, out var formatOperation, out var format) &&
+                        (formatOperation == "cast" || format is not null))
                     {
-                        operation = dateOperation;
+                        operation = formatOperation;
                         sourceFormat = format;
                     }
                 }

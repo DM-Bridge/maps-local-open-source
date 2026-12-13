@@ -1068,7 +1068,7 @@ public class WebMappingResultTests
         Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync(decisionRoute,
             body with { MappingType = "RENAME", ProcessType = "COPY", TransformationRule = null })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync(decisionRoute,
-            body with { TransformationRule = """{"op":"cast","args":{}}""" })).StatusCode);
+            body with { TransformationRule = """{"op":"cast","args":{"to":"DOUBLE"}}""" })).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await admin.PostAsJsonAsync(decisionRoute, body)).StatusCode);
         var saved = Assert.Single((await Json(await admin.GetAsync(reviewRoute))).GetProperty("decisions").EnumerateArray());
         Assert.Equal("approved", saved.GetProperty("status").GetString());

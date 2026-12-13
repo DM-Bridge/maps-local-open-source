@@ -57,7 +57,8 @@ export type JoinAiResult = { batchId: string; revision: string; modelUsed: true;
 export type SourceJoinDesign = { batchId: string; revision: string; join: SourceJoinPlan | null;
   targetColumns: Array<{ id: string; name: string; dataType: string | null; primaryKey: boolean }>;
   provenance: Array<{ targetColumnId: string; fileId: string; sourceColumnPosition: number }>;
-  mappings: MultiSourceMappingRule[] | null; mappingCurrent: boolean; silverReady: boolean; isActive: boolean; executionEnabled: boolean;
+  mappings: MultiSourceMappingRule[] | null; mappingCurrent: boolean; silverReady: boolean; isActive: boolean;
+  executionEnabled: boolean; deliveryEnabled?: boolean;
   sources: Array<{ fileId: string; displayName: string; columns: Array<SourceJoinKey & { sourceDataType: string }> }> };
 
 const messages: Record<string, string> = {

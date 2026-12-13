@@ -135,6 +135,13 @@ public class LocalFabricGateway(LocalWorkerClient worker) : IFabricGateway
 
 public class LocalBronzeReader(LocalWorkerClient worker) : IBronzeReader
 {
+    public async Task<IReadOnlyList<BronzeTableSchema>?> GetSelectedSchemasAsync(Guid batchId, IReadOnlyList<string> fileIds, CancellationToken ct)
+    {
+        var rows = await worker.PostRowsAsync("bronze/schemas", new { file_ids = fileIds }, ct);
+        return rows.Select(row => new BronzeTableSchema(row.S("file_id")!, row.S("name")!,
+            (row.S("columns") ?? "").Split('\u001f', StringSplitOptions.RemoveEmptyEntries))).ToArray();
+    }
+
     public async Task<IReadOnlyList<BronzeTableInfo>?> GetTablesAsync(Guid batchId, CancellationToken ct)
     {
         var rows = await worker.PostRowsAsync("bronze/tables", new { batch_id = batchId.ToString() }, ct);
