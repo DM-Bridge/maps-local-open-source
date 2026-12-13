@@ -41,7 +41,7 @@ public static class TargetSourceBinding
             .Select(f => f.Id).ToListAsync(ct);
         var known = files.Select(id => id.ToString("D")).ToHashSet(StringComparer.Ordinal);
         if (references.Any(r => !known.Contains(r.FileId!))) return null;
-        var tables = await bronze.GetTablesAsync(batchId, ct);
+        var tables = await bronze.GetSelectedSchemasAsync(batchId, references.Select(reference => reference.FileId!).ToArray(), ct);
         if (tables is null) return null;
         var resolved = new List<Stage12SourceBinding>();
         foreach (var reference in references.OrderBy(r => r.FileId, StringComparer.Ordinal))

@@ -402,7 +402,8 @@ public static partial class TargetEndpoints
                 : includeMapping
                     ? await delivery.PublishMappedAsync(batchId, db, targets, services.GetRequiredService<IMappingAuthority>(),
                         services.GetRequiredService<IMappingResultReader>(), services.GetRequiredService<ISourceSchemaReader>(),
-                        ct, expectedTargetVersion, fileId is null && settings.GetValue<bool>("MappingExecution:MultiSourceEnabled")
+                        ct, expectedTargetVersion, fileId is null && (LocalAiStorage.Configured(settings) ||
+                            settings.GetValue<bool>("MappingExecution:MultiSourceEnabled"))
                             ? services.GetRequiredService<MappingReviewEvidenceReader>() : null, fileId: fileId)
                     : await delivery.PublishAsync(batchId, db, targets, ct);
         }

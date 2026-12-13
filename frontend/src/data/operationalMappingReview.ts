@@ -13,7 +13,7 @@ export type OperationalReview = {
   decisions: ReviewDecision[];
 };
 export type ReviewChoice = { action: 'approve' | 'exclude' | 'reject'; sourceColumnId: string; target?: ReviewTarget;
-  operation: 'COPY' | 'parse_date' | 'parse_timestamp' | 'parse_date_unresolved' | 'parse_timestamp_unresolved' | 'unresolved';
+  operation: 'COPY' | 'cast' | 'parse_date' | 'parse_timestamp' | 'parse_date_unresolved' | 'parse_timestamp_unresolved' | 'unresolved';
   format: string; reason: string; requestId: string };
 
 const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -32,6 +32,10 @@ export function dateParser(targetType: string): 'parse_date' | 'parse_timestamp'
   const type = targetType.trim().toUpperCase();
   if (type === 'DATE') return 'parse_date';
   if (type === 'TIMESTAMP' || type === 'DATETIME') return 'parse_timestamp';
+}
+
+export function allowsNumericCast(targetType: string): boolean {
+  return ['INT', 'INTEGER', 'LONG', 'BIGINT', 'DOUBLE'].includes(targetType.trim().toUpperCase());
 }
 
 export function validateOperationalReview(value: unknown, batchId: string): OperationalReview {
@@ -103,15 +107,18 @@ export function buildReviewDecision(snapshot: OperationalReview, choice: ReviewC
   if (copy && !identityAllowed)
     throw new Error('이 타겟 자료형에는 COPY를 사용할 수 없어요. 변환 방식을 확인해 주세요.');
   const parser = dateParser(target.dataType);
+  const cast = choice.operation === 'cast' && allowsNumericCast(target.dataType);
   const pending = parser ? choice.operation === `${parser}_unresolved` :
     !identityAllowed && choice.operation === 'unresolved';
-  if (!copy && !pending && (!parser || choice.operation !== parser ||
+  if (!copy && !cast && !pending && (!parser || choice.operation !== parser ||
       !choice.format.trim() || !/^[yMdHhmsSaZXxz'\-/:.\s]{1,40}$/.test(choice.format)))
-    throw new Error('타겟 자료형과 날짜 변환 형식을 확인해 주세요.');
+    throw new Error('타겟 자료형과 변환 형식을 확인해 주세요.');
   return { targetId: target.columnId, body: { ...base, targetTableId: target.tableId,
     mappingType: copy ? (source.name === target.name ? 'DIRECT' : 'RENAME') : 'TRANSFORM',
     processType: copy ? 'COPY' : 'FORMAT',
-    transformationRule: copy ? 'COPY' : JSON.stringify({ op: parser ?? 'unresolved', args: pending ? {} : { format: choice.format } }) } };
+    transformationRule: copy ? 'COPY' : JSON.stringify({
+      op: cast ? 'cast' : parser ?? 'unresolved', args: cast || pending ? {} : { format: choice.format },
+    }) } };
 }
 
 // A completed review is not an execution release. The server still verifies every
@@ -265,7 +272,7 @@ const startErrors: Record<string, string> = {
   AI_MAPPING_STALE_VERSION: '현재 추천 결과와 타겟 판본을 다시 조회해 주세요.',
   AI_MAPPING_REVIEW_INVALID: '원본·타겟 선택, 변환 방식과 검토 사유를 확인해 주세요.',
   AI_MAPPING_TARGET_OCCUPIED: '이미 다른 원본이 승인한 타겟이에요.',
-  AZURE_OPENAI_UNAVAILABLE: 'Azure AI 추천에 연결하지 못했어요.',
+  AZURE_OPENAI_UNAVAILABLE: 'AI 추천을 받지 못했어요. 공급자 설정과 사용 한도를 확인해 주세요.',
   MAPPING_AI_SCOPE_LIMIT: 'AI 추천은 남은 원본과 타겟 각각 최대 64개를 지원해요.',
   MAPPING_AI_SCOPE_CHANGED: '추천 중 현재 판본이 변경됐어요. 다시 확인해 주세요.',
   MAPPING_START_TARGET_NOT_CONFIRMED: '현재 배치의 타겟 설계를 먼저 확정해 주세요.',

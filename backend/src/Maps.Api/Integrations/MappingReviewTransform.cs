@@ -18,6 +18,9 @@ internal static class MappingReviewTransform
             (BoundedString.IsMatch(type) && Stage12PhysicalReviewStore.Compatible("string", type));
     }
 
+    static bool AllowsNumericCast(string? targetType) => Normalize(targetType) is
+        "INT" or "INTEGER" or "LONG" or "BIGINT" or "DOUBLE";
+
     internal static bool TryReadFormatRule(JsonElement root, string? targetType, out string? operation, out string? format)
     {
         operation = format = null;
@@ -35,7 +38,14 @@ internal static class MappingReviewTransform
 
         var count = args.EnumerateObject().Count();
         if (dateParser is null)
+        {
+            if (name == "cast" && count == 0 && AllowsNumericCast(targetType))
+            {
+                operation = name;
+                return true;
+            }
             return name == "unresolved" && count == 0 && !AllowsIdentity(targetType);
+        }
         if (name != dateParser) return false;
 
         // An explicitly empty argument object records a pending date format decision.

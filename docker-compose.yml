@@ -155,6 +155,9 @@ services:
       Ai__LocalSearchEndpoint: http://ai-search:8091
       Ai__EmbeddingEdition: ${MAPS_EMBEDDING_MODEL:-intfloat/multilingual-e5-small}@${MAPS_EMBEDDING_REVISION:-614241f622f53c4eeff9890bdc4f31cfecc418b3}
       TargetStore__AllowWrites: "true"
+      MappingResultStore__AllowWrites: "true"
+      Stage12PhysicalReview__AllowWrites: "true"
+      Stage12TargetDelivery__AllowWrites: "true"
     ports:
       - "127.0.0.1:5080:8080"
     volumes:

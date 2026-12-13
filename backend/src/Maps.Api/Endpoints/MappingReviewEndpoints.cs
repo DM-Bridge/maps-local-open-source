@@ -40,6 +40,7 @@ public static class MappingReviewEndpoints
         var history = string.Join("\n", (body.RecentTurns ?? []).Select(t => t.Role + ": " + t.Text));
         try
         {
+            OpenAiResponsesProvider.BindBatch(context, batchId);
             var answer = await AzureOpenAiEvidenceAssistant.GenerateAsync(context, question,
                 null, null, null, null, ["Selected confirmed table: " + body.TableId],
                 businessDefinition: history, mappingCandidates: evidence);

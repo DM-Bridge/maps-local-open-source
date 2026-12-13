@@ -7,7 +7,7 @@ import { useDataProvider } from '../../data/DataProviderContext';
 import { useDevAiFlow } from '../aiLocal/DevAiFlow';
 import type { CustomerTargetRow } from '../../data/targetConfirm';
 import { verifiedMappingSourceName } from './customerMappingTargets';
-import { allowsIdentity, buildRecommendedChoices, buildReviewDecision, canPublishMapping, confirmableRecommendationLinks, dateParser, overlayReviewDrafts, remainingUnlinkedExclusion, reviewComplete, reviewDeliveryKey, reviewTargetLinks, type OperationalReview, type ReviewChoice, type ReviewSource, type ReviewTarget } from '../../data/operationalMappingReview';
+import { allowsIdentity, allowsNumericCast, buildRecommendedChoices, buildReviewDecision, canPublishMapping, confirmableRecommendationLinks, dateParser, overlayReviewDrafts, remainingUnlinkedExclusion, reviewComplete, reviewDeliveryKey, reviewTargetLinks, type OperationalReview, type ReviewChoice, type ReviewSource, type ReviewTarget } from '../../data/operationalMappingReview';
 import { AgentIcon } from '../aiLocal/AgentIcons';
 import { prepareAgentQuestion, maskAgentText, sanitizeAgentHistory } from '../aiLocal/agentPrivacy.mjs';
 import { AgentAssistantTurn, MappingAgentFrame } from './MappingAgentFrame';
@@ -285,7 +285,7 @@ function FileReviewPanel({ batchId, onExit, initialTarget, inventoryRows, render
       assertSelectedTarget(before, initialTarget);
       setSnapshot(before);
       if (reviewDeliveryKey(before) !== expected) throw new Error('검토 판본이 변경됐어요. 현재 결정을 다시 확인해 주세요.');
-      setDeliveryProgress('Fabric OneLake에 모델·매핑·Receipt를 저장하고 읽기 검증하는 중입니다.');
+      setDeliveryProgress('타겟모델과 매핑을 저장하고 현재 판본을 검증하는 중입니다.');
       await api.publish(before, fileId);
       setDeliveryProgress('전달 후 서버 승인 판본을 다시 확인하는 중입니다.');
       const after = await api.read(batchId, undefined, fileId);
@@ -456,7 +456,7 @@ function FileReviewPanel({ batchId, onExit, initialTarget, inventoryRows, render
                 { key: 'save', label: '매핑결과저장', tone: saveError ? 'err' : operation === 'save' ? 'run' : complete ? 'done' : allReviewed ? 'now' : 'next',
                   text: operation === 'save' ? deliveryProgress : complete ? '전체 컬럼 DB 저장 완료' : allReviewed ? '전체 검토 완료 · DB 저장 대기' : `미검토 원본 ${snapshot.scope.sources.length-decisions.length}개 · 미저장 검토 ${drafts.length}개` },
                 { key: 'publish', label: '타겟모델 저장', tone: publishError ? 'err' : operation === 'publish' ? 'run' : delivered ? 'done' : complete ? 'now' : 'next',
-                  text: operation === 'publish' ? deliveryProgress : delivered ? '타겟모델 저장 이력 및 현재 판본 확인 완료 · 데이터팀 수신 별도 확인 필요' : publishedInSession ? 'OneLake 저장 완료 · 실행용 저장 이력 확인 필요' : complete ? '타겟모델 저장 필요' : '타겟모델 저장 대기 · DB 저장 필요' },
+                  text: operation === 'publish' ? deliveryProgress : delivered ? '타겟모델 저장 이력 및 현재 판본 확인 완료 · 데이터팀 수신 별도 확인 필요' : publishedInSession ? '타겟모델 및 매핑 저장 완료' : complete ? '타겟모델 저장 필요' : '타겟모델 저장 대기 · DB 저장 필요' },
                 { key: 'run', label: '매핑엔진 실행', tone: executionStatus?.tone ?? 'next', text: executionStatus?.text ?? '매핑엔진 실행 대기 · DB 저장 필요' },
               ];
               const current = steps.find(x => x.tone === 'err') ?? steps.find(x => x.tone === 'run') ?? steps.find(x => x.tone !== 'done') ?? steps[steps.length - 1];
@@ -620,6 +620,7 @@ function ReviewRow({ source, snapshot, busy, preferredTarget, onDecide, onUndo }
   const target = snapshot.scope.targets.find(t => targetKey(t.tableId, t.columnId) === selected);
   const copyBlocked = target ? !allowsIdentity(target.dataType) : false;
   const parser = target ? dateParser(target.dataType) : undefined;
+  const numericCast = target && allowsNumericCast(target.dataType);
   const selectedOperation = operation || (copyBlocked ? '' : 'COPY');
   const occupied = target && snapshot.decisions.some(d => d.status === 'approved' &&
     d.targetTableId === target.tableId && d.targetColumnId === target.columnId);
@@ -668,6 +669,7 @@ function ReviewRow({ source, snapshot, busy, preferredTarget, onDecide, onUndo }
             onChange={e => { setOperation(e.target.value as ReviewChoice['operation'] | ''); setFormat(''); }}>
             <option value="" disabled>변환 방식 선택</option>
             <option value="COPY" disabled={copyBlocked}>COPY · 문자열 복사</option>
+            {numericCast && <option value="cast">타겟 자료형으로 숫자 변환</option>}
             {parser && <>
               <option value={parser}>{parser === 'parse_date' ? '날짜 형식 파싱' : '일시 형식 파싱'}</option>
               <option value={`${parser}_unresolved`}>원본 형식 미확정</option>
@@ -681,7 +683,7 @@ function ReviewRow({ source, snapshot, busy, preferredTarget, onDecide, onUndo }
         </label>}
         {parser && selectedOperation === `${parser}_unresolved` &&
           <p><small>연결 검토만 기록하고 변환 형식은 미확정으로 전달합니다.</small></p>}
-        {copyBlocked && !parser &&
+        {selectedOperation === 'unresolved' &&
           <p><small>이 타겟 자료형은 변환 미확정으로 전달할 수 있습니다.</small></p>}
       </div>
       <label className="am-review-reason">검토 사유 (선택)

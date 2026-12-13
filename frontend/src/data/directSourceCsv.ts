@@ -406,20 +406,26 @@ export type MappingAiSuggestions = {
 };
 
 /** Separate explicit AI call; returns review-only suggestions, not mapping decisions. */
-export function createAiMappingSuggestionsApi(base: string, auth: () => Promise<Record<string, string>>) {
-  return async (preview: DirectSourceCsvResult, signal: AbortSignal): Promise<MappingAiSuggestions> => {
+export function createAiMappingSuggestionsApi(base: string, auth: () => Promise<Record<string, string>>, localAi = false,
+  provider = 'ollama') {
+  return async (preview: DirectSourceCsvResult, signal: AbortSignal,
+    onProgress?: (message: string) => void): Promise<MappingAiSuggestions> => {
     if (!preview.mapping) throw new Error('Target 매핑 분석 결과를 먼저 생성해 주세요.');
-    const response = await fetch(base + '/api/ai-validation/source-csv/mapping-suggestions', {
+    const progress = localAi ? onProgress : undefined;
+    const response = await fetch(base + '/api/ai-validation/source-csv/mapping-suggestions' + (progress ? '/events' : ''), {
       method: 'POST', cache: 'no-store', signal,
       headers: { ...await auth(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ previewId: preview.previewId }),
     });
-    if (response.status === 404) throw new Error('분석 세션이 만료됐어요. Target 초안을 다시 분석해 주세요.');
-    if (response.status === 401 || response.status === 403) throw new Error('AI 추가 매핑 조회 권한이 없습니다.');
-    if (response.status === 409) throw new Error('Source–Target 매핑 미리보기를 먼저 생성해 주세요.');
-    if (response.status === 503) throw new Error('Azure OpenAI 추가 매핑 추천을 받을 수 없습니다. 서버 인증·배포를 확인해 주세요.');
-    if (!response.ok) throw new Error('추가 매핑 후보 조회에 실패했습니다.');
-    const value = await response.json().catch(() => null);
+    const { status, value } = await readAiResponse(response, progress);
+    if (status === 404) throw new Error('분석 세션이 만료됐어요. Target 초안을 다시 분석해 주세요.');
+    if (status === 401 || status === 403) throw new Error('AI 추가 매핑 조회 권한이 없습니다.');
+    if (status === 409) throw new Error('Source–Target 매핑 미리보기를 먼저 생성해 주세요.');
+    if (status === 503) throw new Error(localAi
+      ? (provider === 'openai' ? 'OpenAI 매핑 추천을 받지 못했어요. 승인된 배치, 호출 한도와 검색 서비스를 확인해 주세요.'
+        : '로컬 AI 매핑 추천을 받지 못했어요. Ollama와 검색 서비스를 확인해 주세요.')
+      : 'Azure OpenAI 추가 매핑 추천을 받을 수 없습니다. 서버 인증·배포를 확인해 주세요.');
+    if (status < 200 || status >= 300) throw new Error('추가 매핑 후보 조회에 실패했습니다.');
     const targets = preview.mapping.targets.filter(row => row.status === 'unmapped' && row.candidates.length === 0);
     const linked = new Set(preview.mapping.targets.flatMap(row => row.candidates.map(hit => hit.sourceId)));
     const remaining = new Map(preview.standardization.filter(row => !linked.has(row.id)).map(row => [row.id, row]));

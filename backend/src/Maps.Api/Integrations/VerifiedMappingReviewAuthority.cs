@@ -40,11 +40,11 @@ public sealed class MappingReviewEvidenceReader(MapsDbContext db, IFabricGateway
         {
             var files = await db.BatchFiles.AsNoTracking().Where(f => f.BatchId == batch.Id)
                 .Select(f => f.Id).ToListAsync(ct);
-            var tables = await bronze.GetTablesAsync(batch.Id, ct);
+            if (selected.Keys.Any(fileId => !files.Contains(Guid.Parse(fileId)))) return null;
+            var tables = await bronze.GetSelectedSchemasAsync(batch.Id, selected.Keys.ToArray(), ct);
             if (tables is null) return null;
             foreach (var (fileId, source) in selected)
             {
-                if (!files.Contains(Guid.Parse(fileId))) return null;
                 var matches = tables.Where(table => table.FileId == fileId).Take(2).ToArray();
                 if (matches.Length != 1 ||
                     !matches[0].Columns.SequenceEqual(source.Columns.Select(c => c.Name), StringComparer.Ordinal)) return null;
