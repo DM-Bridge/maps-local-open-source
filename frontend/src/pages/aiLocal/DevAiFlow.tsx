@@ -359,15 +359,20 @@ function useFlowState() {
 
   async function askRecommendations(result: DirectSourceCsvResult, scope: '__target__' | '__single__' | '__all__',
     text: string, signal: AbortSignal, details: DirectCsvQuestionContext = {}) {
+    const localMode = import.meta.env.VITE_MAPS_LOCAL === 'true';
     const preferred = result.standardization.find(row => row.id === details.preferredSourceId);
     const concept = requestedUnboundTargetConcept(text);
+    if (localMode) details.onProgress?.('공공표준과 회원사 표준을 확인하고 있어요…');
     const queries = [...new Set((scope === '__all__' ? result.standardization.map(row => row.sourceName) :
       [concept, preferred?.sourceName].filter((value): value is string => !!value))
       .map(value => value.trim()).filter(value => value.length > 0 && value.length <= 120))].slice(0, 64);
-    const [publicReply, independentReply, projectReply] = await Promise.allSettled([
+    const independent = localMode ? undefined : provider.directCsvAssistant!(result, scope, null, text, signal, details)
+      .then(value => ({ value }), () => ({ value: null }));
+    const [publicReply, projectReply] = await Promise.allSettled([
       provider.publicTargetSearch?.(result, scope, text, signal, details),
-      provider.directCsvAssistant!(result, scope, null, text, signal, details),
-      queries.length ? provider.publicTermSnapshot?.matches(queries, signal) : Promise.resolve([] as DictionaryMatch[]),
+      queries.length && (!localMode || result.source?.batchId)
+        ? provider.publicTermSnapshot?.matches(queries, signal, localMode ? result.source?.batchId : undefined)
+        : Promise.resolve([] as DictionaryMatch[]),
     ]);
     const projectMatches = projectReply.status === 'fulfilled' ? projectReply.value ?? [] : [];
     const normalize = (value: string) => value.trim().normalize('NFKC').toUpperCase();
@@ -398,9 +403,18 @@ function useFlowState() {
       ? '프로젝트표준 AI Search 상태를 확인해 주세요.' : '';
 
     const search = publicReply.status === 'fulfilled' ? publicReply.value ?? null : null;
+    const unresolved = scope === '__all__' ? result.standardization.filter(row =>
+      !search?.outcomes.some(outcome => outcome.candidates.some(candidate => candidate.sourceId === row.id)) &&
+      projectProposals.filter(proposal => proposal.sourceId === row.id).length !== 1).map(row => row.id) : undefined;
+    const alreadySuggested = search?.outcomes.some(outcome => outcome.candidates.length > 0) === true ||
+      projectProposals.length === 1;
+    const needsModel = unresolved ? unresolved.length > 0 : !alreadySuggested;
+    const answer = independent ? (await independent).value : needsModel && !signal.aborted
+      ? await provider.directCsvAssistant!(result, scope, null, text, signal, { ...details, recommendationSourceIds: unresolved })
+        .catch(() => null) : null;
     const fallbackIds = new Set(search?.outcomes.filter(item =>
       ['disabled', 'permission_denied', 'version_mismatch', 'unavailable'].includes(item.status)).map(item => item.sourceId));
-    const searchText = !search ? 'Azure AI Search 공공표준 응답을 확인하지 못했습니다.'
+    const searchText = !search ? '공공표준 검색 응답을 확인하지 못했습니다.'
       : search.outcomes.map(outcome => {
         const name = result.standardization.find(row => row.id === outcome.sourceId)?.sourceName;
         const candidate = outcome.candidates[0];
@@ -410,18 +424,19 @@ function useFlowState() {
           held: '업무 의미를 특정할 수 없어 추천을 보류했습니다.',
           no_match: '해당 판본에서 일치하는 공개 용어를 찾지 못했습니다.',
           disabled: '공공표준 검색이 비활성 상태입니다.',
-          permission_denied: 'DEV API의 Azure AI Search 읽기 권한을 확인해 주세요.',
-          version_mismatch: 'Azure AI Search와 공개 사전의 판본 또는 용어 정보가 일치하지 않습니다.',
-          unavailable: 'Azure AI Search가 일시적으로 응답하지 않습니다.',
+          permission_denied: '표준사전 읽기 권한을 확인해 주세요.',
+          version_mismatch: '검색 인덱스와 공공표준 사전의 판본이 일치하지 않습니다.',
+          unavailable: '공공표준 검색 서비스가 응답하지 않습니다.',
         };
         return `공공표준 추천${name ? ` · ${name}` : ''} · ${messages[outcome.status]}`;
       }).join('\n');
-    return { answer: independentReply.status === 'fulfilled' ? independentReply.value : null,
+    return { answer, modelNeeded: !localMode || needsModel,
       search, searchText: [searchText, projectText].filter(Boolean).join('\n'), fallbackIds,
       searchProposals: [...publicProposals(result, search), ...projectProposals] };
   }
 
-  async function ask(scope: Scope, text: string, signal: AbortSignal, columnName?: string) {
+  async function ask(scope: Scope, text: string, signal: AbortSignal, columnName?: string,
+    onProgress?: (message: string) => void) {
     const privacy = prepareAgentQuestion(text, scope);
     if (privacy.mixed) throw new Error('개인정보 관련 컬럼은 하나씩 질문해 주세요.');
     text = privacy.prompt;
@@ -445,10 +460,10 @@ function useFlowState() {
       return customerMetadata || businessDefinition
         ? [{ sourceId: item.id, customerMetadata, businessDefinition }] : [];
     });
-    const modelUnavailable = 'Azure OpenAI 자율 추천을 현재 사용할 수 없습니다.';
+    const modelUnavailable = 'AI 모델의 자율 추천을 현재 사용할 수 없습니다.';
     if (scope === 'target' && questionMode === 'single' && unboundConcept &&
         !isSequentialTargetSuggestionQuestion(text) && !col && !boundSourceId && !named) {
-      const { answer, searchText, searchProposals } = await askRecommendations(result, '__target__', text.slice(0, 240), signal);
+      const { answer, modelNeeded, searchText, searchProposals } = await askRecommendations(result, '__target__', text.slice(0, 240), signal, { onProgress });
       if (signal.aborted) return;
       const fallbackName = provisionalUnboundPhysicalName([...columns, ...scoped]);
       const name = answer?.independentTarget?.physicalName ?? fallbackName;
@@ -464,14 +479,14 @@ function useFlowState() {
       } : null;
       const proposals = proposal ? [...searchProposals, proposal] : searchProposals;
       rememberProposals(result.previewId, proposals);
-      return { text: [searchText, answer?.answer ?? modelUnavailable].filter(Boolean).join('\n\n'),
+      return { text: [searchText, answer?.answer ?? (modelNeeded ? modelUnavailable : '')].filter(Boolean).join('\n\n'),
         modelUsed: answer?.modelUsed ?? false,
         recommendationSource: answer?.recommendationSource ?? 'held' as const, recommendationMode: 'single' as const,
         steps: ['요청 Target 의미 검토', 'Source 미연결 초안 검토'], proposals };
     }
     if (scope === 'target' && questionMode === 'all') {
-      const { answer, search, searchText, searchProposals, fallbackIds } = await askRecommendations(result, '__all__',
-        '전체 Source 컬럼의 Target 명칭 후보 추천해줘', signal, { columnContexts });
+      const { answer, modelNeeded, search, searchText, searchProposals, fallbackIds } = await askRecommendations(result, '__all__',
+        '전체 Source 컬럼의 Target 명칭 후보 추천해줘', signal, { columnContexts, onProgress });
       if (signal.aborted) return;
       const aiProposals = (answer?.bulkRecommendations ?? []).flatMap(item => {
         if (item.status !== 'suggested' || !item.term) return [];
@@ -491,7 +506,7 @@ function useFlowState() {
       rememberProposals(result.previewId, [...searchProposals, ...aiProposals]);
       const local = recommended.filter(item => !search || fallbackIds.has(item.sourceId));
       const modelText = answer?.bulkRecommendations?.map(item =>
-        `AI 자율 추천 · ${item.sourceName} · ${item.term ?? '보류'} · ${item.reason}`).join('\n') ?? modelUnavailable;
+        `AI 자율 추천 · ${item.sourceName} · ${item.term ?? '보류'} · ${item.reason}`).join('\n') ?? (modelNeeded ? modelUnavailable : '');
       return { text: [searchText, modelText].filter(Boolean).join('\n\n'), modelUsed: answer?.modelUsed ?? false,
         recommendationSource: answer?.recommendationSource ?? 'held' as const, recommendationMode: 'all' as const,
         steps: [`Source 전체 ${result.standardization.length}개 컬럼 검토`],
@@ -526,17 +541,17 @@ function useFlowState() {
         ? orderedNextTargetContext(sourceIds, excluded) : null;
       // Use the conversational model for every single-column follow-up. Limiting
       // eligible Source IDs preserves upload order without losing AI reasoning.
-      const { answer, search, searchText, searchProposals, fallbackIds } = await askRecommendations(result, '__single__',
+      const { answer, modelNeeded, search, searchText, searchProposals, fallbackIds } = await askRecommendations(result, '__single__',
         text.slice(0, 240), signal, {
           ...(orderedNext ? { preferredSourceId: orderedNext.preferredSourceId }
             : preferredSourceId ? { preferredSourceId } : {}),
           excludedSourceIds: orderedNext?.excludedSourceIds ?? [...excluded],
-          recentTurns, columnContexts,
+          recentTurns, columnContexts, onProgress,
         });
       if (signal.aborted) return;
       // A successful "held" response is still an attempted Source. Advance after
       // ambiguity, but do not consume an ID for failed or aborted HTTP requests.
-      if (orderedNext && (answer || search?.azureSearchUsed)) {
+      if (orderedNext && (answer || (search?.searchUsed ?? search?.azureSearchUsed))) {
         suggestedSourceIds.current[result.previewId] = recordTargetSuggestionAttempt(
           suggestedSourceIds.current[result.previewId] ?? [],
           orderedNext.preferredSourceId, sourceIds);
@@ -574,7 +589,7 @@ function useFlowState() {
       const fallback = comparisonSourceId && (!search || fallbackIds.has(comparisonSourceId))
         ? selectTargetRecommendationPair(recommended, [], comparisonSourceId, explicitCandidateId) : [];
       const proposals = [...searchProposals, ...fallback, ...aiProposals];
-      const modelText = answer?.answer ?? modelUnavailable;
+      const modelText = answer?.answer ?? (modelNeeded ? modelUnavailable : '');
       const responseText = orderedNext && answer?.recommendationSource === 'held'
         ? modelText + '\n\n이번 Source는 추천 보류로 기록했습니다. 다음 요청에서는 원본의 다음 컬럼을 검토합니다.'
         : modelText;
@@ -592,6 +607,7 @@ function useFlowState() {
     const customerContext = {
       customerMetadata: contextUploads.customer_metadata?.notes[columnKey],
       businessDefinition: contextUploads.business_concept?.notes[columnKey],
+      onProgress,
     };
     const answer = await provider.directCsvAssistant(result, sourceId, candidateId, text.slice(0, 240), signal, customerContext);
     if (signal.aborted) return;

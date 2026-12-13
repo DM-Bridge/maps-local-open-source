@@ -2,7 +2,9 @@ using System.Security.Claims;
 using Maps.Api.Integrations;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Maps.Api.Data;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 
 namespace Maps.Api.Endpoints;
@@ -61,7 +63,7 @@ internal static class DirectCsvAssistant
         string? CustomerMetadata = null, string? BusinessDefinition = null,
         ColumnContext[]? ColumnContexts = null,
         string? PreferredSourceId = null, string[]? ExcludedSourceIds = null,
-        SingleQueryTurn[]? RecentTurns = null, bool SearchPublic = false);
+        SingleQueryTurn[]? RecentTurns = null, bool SearchPublic = false, string[]? RecommendationSourceIds = null);
     sealed record ColumnContext(string? SourceId, string? CustomerMetadata, string? BusinessDefinition);
     // 2026-11-24(Tue) [a retried suggestion request must not create a second result version] added optional RequestId
     sealed record MappingSuggestionQuestion(string? PreviewId, string? RequestId = null);
@@ -113,6 +115,10 @@ internal static class DirectCsvAssistant
                 InvalidCustomerContext(item.BusinessDefinition)) ?? false) ||
             request.PreferredSourceId is { Length: > 64 } ||
             request.ExcludedSourceIds is { Length: > 64 } ||
+            request.RecommendationSourceIds is not null && (request.SourceId != "__all__" || request.SearchPublic ||
+                !AiChatCompletion.IsLocal(context.RequestServices.GetRequiredService<IConfiguration>()) ||
+                request.RecommendationSourceIds.Length is < 1 or > 64 ||
+                request.RecommendationSourceIds.Any(item => item is not { Length: > 0 and <= 64 })) ||
             (request.ExcludedSourceIds?.Any(item => item is not { Length: > 0 and <= 64 }) ?? false) ||
             request.RecentTurns is { Length: > 6 } ||
             (request.RecentTurns?.Any(item => item is null || item.Role is not ("user" or "assistant") ||
@@ -125,15 +131,17 @@ internal static class DirectCsvAssistant
             return Error(404, "PREVIEW_UNAVAILABLE");
 
         var result = preview.Result;
+        if (BoundSource(result) is { } boundSource) OpenAiResponsesProvider.BindBatch(context, boundSource.BatchId);
         if (request.SearchPublic)
             return await RecommendPublicAsync(context, id, preview, request, question);
+        await SetRecommendationScopeAsync(context, preview, id);
         if (request.SourceId == "__all__")
         {
             if (request.CandidateId is not null || Classify(question) != "candidate" ||
                 request.PreferredSourceId is not null || request.ExcludedSourceIds is { Length: > 0 } ||
                 request.RecentTurns is { Length: > 0 })
                 return Error(400, "INVALID_QUESTION");
-            return await RecommendAllAsync(context, id, result, request.ColumnContexts);
+            return await RecommendAllAsync(context, id, result, request.ColumnContexts, request.RecommendationSourceIds);
         }
         if (request.SourceId == "__target__")
         {
@@ -172,6 +180,8 @@ internal static class DirectCsvAssistant
         var recommendationSource = "not_applicable";
         string? suggestedTerm = null;
         string answer;
+        var local = AiChatCompletion.IsLocal(context.RequestServices.GetRequiredService<IConfiguration>());
+        var modelName = ModelName(context, local);
         if (kind == "candidate")
         {
             var found = candidates.GetArrayLength();
@@ -195,7 +205,24 @@ internal static class DirectCsvAssistant
             {
                 answer = $"{name}\n[MAPS 표준 추천 · 로컬 사전]\n" +
                     "로컬 사전의 이름·별칭 정확 일치 후보가 없습니다. " +
-                    "Azure AI Search 의미 검색은 수행하지 않았으므로 표준사전에 없다고 확정할 수 없습니다.";
+                    "공공표준 검색으로 후보를 더 확인할 수 있습니다.";
+            }
+
+            if (local && name is not null && await LocalCompanyAsync(context, result) is { } companyId)
+            {
+                try
+                {
+                    var referencesForColumn = await LocalReferenceSearch.ContextAsync(context, [name], companyId);
+                    var project = referencesForColumn?.Values.SelectMany(items => items)
+                        .FirstOrDefault(item => item.Scope == "project_standard");
+                    if (project is not null)
+                    {
+                        var detail = $"회원사 표준 검색 후보: {project.Label} ({project.PhysicalName})";
+                        evidence.Add(new Evidence(detail));
+                        answer += $"\n{detail}. 업무 의미는 검토가 필요합니다.";
+                    }
+                }
+                catch (AzureEvidenceUnavailableException) { answer += "\n회원사 표준 검색 서비스에 연결하지 못했습니다."; }
             }
 
             // Run the model independently even when the local dictionary has a candidate.
@@ -213,14 +240,14 @@ internal static class DirectCsvAssistant
                             recommendationSource = "ai_new";
                             suggestedTerm = draft.Term;
                         }
-                        answer += $"\n\n[Azure OpenAI(GPT) 독립 추천]\n" +
+                        answer += $"\n\n[{modelName} 독립 추천]\n" +
                             $"{(found == 0 ? "AI 신규생성 후보" : "AI 별도 추천 후보")}: {draft.Term}. " +
                             $"생성 이유(미검증): {draft.Reason} " +
                             "기존 표준 등록 여부는 검증하지 않았으며 자동 적용·승인하지 않습니다.";
                     }
                     else
                     {
-                        answer += "\n\n[Azure OpenAI(GPT) 독립 추천]\n" +
+                        answer += $"\n\n[{modelName} 독립 추천]\n" +
                             $"추천 보류: {draft.Reason} " +
                             "업무 정의를 보강한 뒤 다시 검토해 주세요.";
                     }
@@ -229,13 +256,13 @@ internal static class DirectCsvAssistant
                 {
                     // Keep the verified local results visible when the independent model fails.
                     if (found == 0) return Error(503, "AZURE_OPENAI_UNAVAILABLE");
-                    answer += "\n\n[Azure OpenAI(GPT) 독립 추천]\n" +
+                    answer += $"\n\n[{modelName} 독립 추천]\n" +
                         "모델 호출 실패. 기존 MAPS 표준 후보만 제공하며 AI 결과를 생성했다고 주장하지 않습니다.";
                 }
             }
             else
             {
-                answer += "\n\n[Azure OpenAI(GPT) 독립 추천]\n" +
+                answer += $"\n\n[{modelName} 독립 추천]\n" +
                     "현재 모델 기능이 비활성 상태입니다. MAPS 표준 후보만 확인할 수 있습니다.";
             }
             answer += "\n\n두 추천 모두 승인 전 검토 대상이며 실제 마이그레이션·표준 등록에는 반영되지 않았습니다.";
@@ -300,26 +327,44 @@ internal static class DirectCsvAssistant
         if (provided.DistinctBy(item => item.SourceId).Count() != provided.Length ||
             provided.Any(item => !review.Any(row => Read(row, "id") == item.SourceId)))
             return Error(400, "INVALID_QUESTION");
-        async Task<PublicSearchResult> Recommend(string concept, JsonElement source)
+        async Task<PublicSearchResult> Recommend(string concept, JsonElement source, JsonElement[]? prefetched = null)
         {
             var id = Read(source, "id");
             var name = Read(source, "sourceName");
             var supplied = provided.FirstOrDefault(item => item.SourceId == id);
             var outcome = await TargetPublicSearch.RecommendAsync(context, concept, id, name,
-                supplied?.CustomerMetadata, supplied?.BusinessDefinition, !StringComparer.OrdinalIgnoreCase.Equals(concept, name));
+                supplied?.CustomerMetadata, supplied?.BusinessDefinition, !StringComparer.OrdinalIgnoreCase.Equals(concept, name), prefetched);
             return outcome.Candidates.All(preview.Register) ? outcome : outcome with { Status = "unavailable", Candidates = [], SelectedCandidateId = null };
         }
 
+        var settings = context.RequestServices.GetRequiredService<IConfiguration>();
+        var local = AiChatCompletion.IsLocal(settings);
         PublicSearchResult[] outcomes;
         if (request.SourceId == "__all__")
         {
             if (request.PreferredSourceId is not null || request.ExcludedSourceIds is { Length: > 0 })
                 return Error(400, "INVALID_QUESTION");
-            using var concurrency = new SemaphoreSlim(4);
+            Dictionary<string, JsonElement[]>? batchRows = null;
+            var batched = local && settings.GetValue("Ai:SearchEnabled", true);
+            if (batched)
+            {
+                var columns = eligible.Select(source =>
+                {
+                    var id = Read(source, "id")!;
+                    var concept = Read(source, "sourceName")!;
+                    var supplied = provided.FirstOrDefault(item => item.SourceId == id);
+                    return new LocalReferenceSearch.CatalogColumn(id, concept,
+                        TargetPublicSearch.Intent(concept, supplied?.CustomerMetadata, supplied?.BusinessDefinition));
+                }).Where(item => !AgentQuestionPrivacy.ContainsIdentifier(item.Query)).ToArray();
+                batchRows = columns.Length == 0 ? [] : await LocalReferenceSearch.CatalogBatchAsync(context, columns);
+            }
+            using var concurrency = new SemaphoreSlim(local ? 1 : 4);
             outcomes = await Task.WhenAll(eligible.Select(async source =>
             {
+                var id = Read(source, "id")!;
+                if (batched && batchRows is null) return new PublicSearchResult(id, "unavailable", []);
                 await concurrency.WaitAsync(context.RequestAborted);
-                try { return await Recommend(Read(source, "sourceName")!, source); }
+                try { return await Recommend(Read(source, "sourceName")!, source, batched ? batchRows!.GetValueOrDefault(id) ?? [] : null); }
                 finally { concurrency.Release(); }
             }));
         }
@@ -338,10 +383,11 @@ internal static class DirectCsvAssistant
         }
         else return Error(400, "INVALID_QUESTION");
 
+        var used = outcomes.Any(outcome => outcome.Searched);
         return Results.Ok(new
         {
             mode = "public_target_search", previewId, revision = Read(result, "revision"),
-            azureSearchUsed = outcomes.Any(outcome => outcome.Searched), outcomes
+            azureSearchUsed = !local && used, searchUsed = used, outcomes
         });
     }
 
@@ -574,8 +620,35 @@ internal static class DirectCsvAssistant
         result.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.Object && Read(source, "kind") == "fabric_bronze" &&
         Guid.TryParse(Read(source, "batchId"), out var batchId) && Read(source, "fileId") is { } fileId ? (batchId, fileId) : null;
 
+    static async Task SetRecommendationScopeAsync(HttpContext context, DirectCsvPreviewCache.Preview preview, string id)
+    {
+        if (!AiChatCompletion.IsLocal(context.RequestServices.GetRequiredService<IConfiguration>())) return;
+        var result = preview.Result;
+        var scope = BoundSource(result) is { } bound ? $"{bound.BatchId:N}:{bound.FileId}" : id;
+        var company = await LocalCompanyAsync(context, result);
+        var target = result.TryGetProperty("mapping", out var mapping) && mapping.ValueKind == JsonValueKind.Object ? mapping
+            : result.TryGetProperty("targetDraft", out var draft) ? draft : default;
+        var targetHash = target.ValueKind == JsonValueKind.Undefined ? "" :
+            Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(target.GetRawText())));
+        LocalAiRecommendationCache.Scope(context,
+            $"{preview.Owner}:{company:N}:{scope}:{Read(result, "revision")}:{targetHash}:{BronzeSourceEndpoints.PublicEdition(result)}");
+    }
+
+    static Task<Guid?> LocalCompanyAsync(HttpContext context, JsonElement result)
+    {
+        if (!AiChatCompletion.IsLocal(context.RequestServices.GetRequiredService<IConfiguration>()) ||
+            BoundSource(result) is not { } bound) return Task.FromResult<Guid?>(null);
+        if (context.Items[typeof(DirectCsvAssistant)] is Task<Guid?> company) return company;
+        var db = context.RequestServices.GetRequiredService<MapsDbContext>();
+        company = db.Batches.AsNoTracking().Where(batch => batch.Id == bound.BatchId && batch.RejectedAt == null)
+            .Select(batch => (Guid?)batch.CompanyId).SingleOrDefaultAsync(context.RequestAborted);
+        context.Items[typeof(DirectCsvAssistant)] = company;
+        return company;
+    }
+
     private static async Task<IResult> RecommendAllAsync(
-        HttpContext context, string previewId, JsonElement result, ColumnContext[]? suppliedContexts)
+        HttpContext context, string previewId, JsonElement result, ColumnContext[]? suppliedContexts,
+        string[]? requestedIds)
     {
         var review = result.GetProperty("standardization").EnumerateArray().ToArray();
         var inferred = result.GetProperty("inferredColumns").EnumerateArray()
@@ -588,8 +661,16 @@ internal static class DirectCsvAssistant
             if (!validIds.Contains(item.SourceId!) || !contexts.TryAdd(item.SourceId!, item))
                 return Error(400, "INVALID_QUESTION");
         }
-        if (!AzureOpenAiEvidenceAssistant.IsEnabled(context.RequestServices.GetRequiredService<IConfiguration>()))
+        var settings = context.RequestServices.GetRequiredService<IConfiguration>();
+        if (!AzureOpenAiEvidenceAssistant.IsEnabled(settings))
             return Error(503, "AZURE_OPENAI_UNAVAILABLE");
+
+        if (requestedIds is not null)
+        {
+            if (requestedIds.Distinct(StringComparer.Ordinal).Count() != requestedIds.Length || requestedIds.Any(id => !validIds.Contains(id)))
+                return Error(400, "INVALID_QUESTION");
+            review = review.Where(item => requestedIds.Contains(Read(item, "id"), StringComparer.Ordinal)).ToArray();
+        }
 
         var columns = review.Select(item =>
         {
@@ -600,17 +681,29 @@ internal static class DirectCsvAssistant
                 inferred[sourceId].GetProperty("nullable").GetBoolean(), Read(inferred[sourceId], "status"));
         }).ToArray();
         IReadOnlyDictionary<string, AiDraftCandidate> aiDrafts;
+        var local = AiChatCompletion.IsLocal(settings);
+        var modelName = local ? ModelName(context, local) : "Azure OpenAI";
         try
         {
-            aiDrafts = await AzureOpenAiBulkCandidateAssistant.GenerateAsync(context, columns);
+            var groups = columns.Chunk(local ? Math.Clamp(settings.GetValue("Ai:OllamaBatchSize", 16), 1, 64) : 64);
+            var combined = new Dictionary<string, AiDraftCandidate>(StringComparer.Ordinal);
+            foreach (var group in groups)
+            {
+                var drafts = await AzureOpenAiBulkCandidateAssistant.GenerateAsync(context, group);
+                foreach (var (id, draft) in drafts) combined.Add(id, draft);
+                await LocalAiProgress.ReportAsync(context, "batch", combined.Count, columns.Length);
+            }
+            aiDrafts = combined;
         }
         catch (AzureEvidenceUnavailableException) { return Error(503, "AZURE_OPENAI_UNAVAILABLE"); }
 
         var lines = new List<string>
         {
-            $"현재 Source CSV 전체 {columns.Length}개 컬럼의 Target 명칭 후보입니다.",
+            requestedIds is null ? $"현재 Source CSV 전체 {columns.Length}개 컬럼의 Target 명칭 후보입니다."
+                : $"Source 컬럼 {columns.Length}개의 Target 명칭 후보입니다.",
             "MAPS 표준은 로컬 사전의 이름·별칭 정확 일치 결과입니다. " +
-                "Azure OpenAI의 독립 추천에는 MAPS 사전 내용이나 원본 데이터 행을 전달하지 않았습니다.",
+                (local ? $"{modelName}에는 컬럼 메타데이터를 전달했습니다."
+                    : "Azure OpenAI의 독립 추천에는 MAPS 사전 내용이나 원본 데이터 행을 전달하지 않았습니다."),
             "모든 추천은 검토 전 후보이며 표준 등록·Target 저장·승인·매핑을 자동으로 실행하지 않습니다."
         };
         for (var index = 0; index < review.Length; index++)
@@ -626,7 +719,7 @@ internal static class DirectCsvAssistant
                 $"{draft.Term} · 근거(미검증): {draft.Reason}";
             lines.Add($"{index + 1}. {source.Name} ({source.Type})\n" +
                 $"   MAPS 표준 후보: {dictionary}\n" +
-                $"   Azure OpenAI 독립 후보: {ai}");
+                $"   {modelName} 독립 후보: {ai}");
         }
         return Results.Ok(new
         {
@@ -650,6 +743,10 @@ internal static class DirectCsvAssistant
             }).ToArray()
         });
     }
+
+    static string ModelName(HttpContext context, bool local) => AiChatCompletion.Selected(
+        context.RequestServices.GetRequiredService<IConfiguration>()) == AiChatCompletion.Provider.OpenAi
+        ? "OpenAI" : local ? "로컬 AI" : "Azure OpenAI(GPT)";
 
     static TargetMappingEvidence[] MappingCandidates(JsonElement mapping, string sourceId)
     {

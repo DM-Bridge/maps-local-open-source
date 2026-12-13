@@ -49,8 +49,8 @@ export function createPublicTermSnapshotApi(base: string, auth: () => Promise<Re
       if (companyId) params.set('companyId', companyId);
       return request<DictionaryPage>(dictionaryPath + '?' + params, signal);
     },
-    matches: (queries: string[], signal: AbortSignal) =>
-      request<DictionaryMatch[]>(dictionaryPath + '/matches', signal, { queries }),
+    matches: (queries: string[], signal: AbortSignal, batchId?: string) =>
+      request<DictionaryMatch[]>(dictionaryPath + '/matches', signal, { queries, batchId }),
     syncProjectSearch: (signal: AbortSignal) =>
       request<DictionarySearchSync>(dictionaryPath + '/sync-search', signal, {}),
     registrationCandidates: (batchId: string, revision: string, tableId: string, signal: AbortSignal) =>

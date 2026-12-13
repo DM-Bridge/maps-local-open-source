@@ -21,5 +21,9 @@ public static class DirectSourceCsvEndpoints
         routes.MapPost("", analyze);
         routes.MapPost("/assistant", assistant);
         routes.MapPost("/mapping-suggestions", mappingSuggestions);
+        if (AiChatCompletion.IsLocal(app.Configuration))
+        {
+            routes.MapPost("/assistant/events", (HttpContext context) => LocalAiProgress.StreamAsync(context, assistant));
+        }
     }
 }

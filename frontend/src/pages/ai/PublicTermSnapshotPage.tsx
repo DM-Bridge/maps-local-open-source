@@ -12,10 +12,10 @@ const CATEGORY_KEY: Record<string, DictionaryCategory | undefined> = {
   표준용어: 'standard_term', 표준단어: 'standard_word', 표준도메인: 'standard_domain', 표준코드: 'standard_code', 프로젝트표준: 'project',
 };
 const PUBLIC_STATUS: Record<string, string> = {
-  disabled: 'Azure AI Search 설정이 필요해요.',
-  permission_denied: 'Azure AI Search 조회 권한을 확인해 주세요.',
-  version_mismatch: 'Azure AI Search 사전 판본을 확인해 주세요.',
-  unavailable: 'Azure AI Search 응답을 확인하지 못했어요.',
+  disabled: '사전 검색 서비스 설정이 필요해요.',
+  permission_denied: '사전 검색 조회 권한을 확인해 주세요.',
+  version_mismatch: '검색 인덱스와 사전 판본을 확인해 주세요.',
+  unavailable: '사전 검색 응답을 확인하지 못했어요.',
 };
 const CATEGORY_ICON: Record<string, [string, string]> = {
   표준용어: ['M5 4h14v16H5z', 'M9 9h6 M9 13h6'],
@@ -125,7 +125,7 @@ export function PublicTermSnapshotPage() {
             <thead><tr><th>표준명</th><th>{category === '표준코드' ? '코드값' : '영문명 / 별칭'}</th><th>자료형</th><th>고객사 / 출처</th><th>정의</th></tr></thead>
             <tbody>{page.terms.map(term => <tr key={term.id}><td className="dict-term">{term.label}</td>
               <td>{term.physicalName || term.aliases.join(', ') || '—'}</td><td>{term.dataType || '—'}</td>
-              <td>{term.source === 'reference_standard' ? '확정 기준표준' : term.source === 'public_standard' ? (referenceCategory ? '공공표준 · 기준 사전' : '공공표준 · Azure AI Search') : term.companyName + ' · ' + (term.kind === 'standard_word' ? '표준단어' : '표준용어')}</td>
+              <td>{term.source === 'reference_standard' ? '확정 기준표준' : term.source === 'public_standard' ? (referenceCategory ? '공공표준 · 기준 사전' : '공공표준 · 검색 인덱스') : term.companyName + ' · ' + (term.kind === 'standard_word' ? '표준단어' : '표준용어')}</td>
               <td>{term.definition || '—'}</td></tr>)}</tbody>
           </table></div>}
           <div className="dict-pager" aria-label="검색 페이지">

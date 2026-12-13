@@ -144,6 +144,8 @@ export function createApiProvider(
 
   const allowDirectCsv = role === 'admin' && (entraEnabled || (import.meta.env.MODE === 'development' &&
     ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname)));
+  const localAi = import.meta.env.VITE_MAPS_LOCAL === 'true';
+  const aiProvider = import.meta.env.VITE_MAPS_AI_PROVIDER;
   return {
     ...emptyProvider,
     kind: 'api',
@@ -178,7 +180,7 @@ export function createApiProvider(
       return result;
     },
     publicTargetSearch: allowDirectCsv ? createPublicTargetSearchApi(baseUrl, authHeaders) : undefined,
-    directCsvAssistant: allowDirectCsv ? createDirectCsvAssistantApi(baseUrl, authHeaders) : undefined,
+    directCsvAssistant: allowDirectCsv ? createDirectCsvAssistantApi(baseUrl, authHeaders, localAi, aiProvider) : undefined,
     directSourceCsv: allowDirectCsv ? createDirectSourceCsvApi(baseUrl, authHeaders) : undefined,
     bronzeSources: allowDirectCsv ? createBronzeSourceApi(baseUrl, authHeaders) : undefined,
     getAiMappingSuggestions: allowDirectCsv ? createAiMappingSuggestionsApi(baseUrl, authHeaders) : undefined,
