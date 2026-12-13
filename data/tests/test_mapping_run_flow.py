@@ -68,6 +68,10 @@ class FakeRecorder:
     def event(self, stage, event_type, **kwargs):
         self.events.append((stage, event_type, kwargs.get("error_code")))
 
+    def record_events(self, *entries):
+        for stage, event_type, fields in entries:
+            self.event(stage, event_type, **fields)
+
 
 def build(provider=None):
     return pipeline_module.MappingExecutionPipeline(

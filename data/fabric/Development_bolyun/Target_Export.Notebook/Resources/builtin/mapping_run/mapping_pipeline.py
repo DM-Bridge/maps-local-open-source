@@ -117,9 +117,11 @@ class MappingExecutionPipeline:
         run = self._new_run(request, attempt_no, pipeline_run_id)
         recorder = repository.RunRecorder(spark, run)
         recorder.save_run()
-        recorder.event(config.STAGE_INTAKE, config.EVENT_STARTED)
-        recorder.event(config.STAGE_INTAKE, config.EVENT_SUCCEEDED, details={
-            "execution_mode": self._provider.mode, "registry": registry.describe_registry()})
+        recorder.record_events(
+            (config.STAGE_INTAKE, config.EVENT_STARTED, {}),
+            (config.STAGE_INTAKE, config.EVENT_SUCCEEDED, {"details": {
+                "execution_mode": self._provider.mode, "registry": registry.describe_registry()}}),
+        )
         if self._provider.mode == config.EXECUTION_MODE_DEV_FIXTURE:
             print("[MAPPING_RUN] *** DEV_FIXTURE MODE: approval is a fixed fake response; not valid for production ***")
 
@@ -202,8 +204,7 @@ class MappingExecutionPipeline:
         package = planning.load_package(text, authorization.package_sha256)
         planning.check_package_references(package, request)
         join_release = release_sources(package, request)
-        self._check_type_inference(request, package, snapshot, recorder)
-        recorder.update(package_sha256=authorization.package_sha256)
+        self._check_type_inference(request, package, snapshot, recorder, authorization.package_sha256)
         recorder.event(config.STAGE_LOAD_RELEASE, config.EVENT_SUCCEEDED,
                        details={"package_sha256": authorization.package_sha256})
 
@@ -287,7 +288,8 @@ class MappingExecutionPipeline:
                                    stage=config.STAGE_BIND)
 
     def _check_type_inference(self, request: ExecutionRequest, package: dict[str, Any],
-                              snapshot: SilverSnapshot, recorder: repository.RunRecorder) -> None:
+                              snapshot: SilverSnapshot, recorder: repository.RunRecorder,
+                              package_sha256: str) -> None:
         """Compare the plan's type-profile fingerprint with the file's CURRENT inference.
 
         LIMIT (do not read this as reproduction of the AI input): the inference table is mutable
@@ -303,9 +305,11 @@ class MappingExecutionPipeline:
         else:
             outcome = "MATCH" if current == plan_hash else "MISMATCH"
         enforced = self._type_gate == TYPE_PROFILE_CURRENT_MATCH
+        accepted = outcome == "MATCH" or not enforced
         recorder.update(type_inference_run_id=run_id, type_profile_sha256=plan_hash,
-                        type_profile_check=outcome if enforced else f"{outcome}_NOT_ENFORCED")
-        if outcome != "MATCH" and enforced:
+                        type_profile_check=outcome if enforced else f"{outcome}_NOT_ENFORCED",
+                        **({"package_sha256": package_sha256} if accepted else {}))
+        if not accepted:
             if outcome == "UNAVAILABLE":
                 raise errors.GateError(errors.TYPE_INFERENCE_UNAVAILABLE,
                                        "no type inference results exist to compare with the plan's fingerprint",

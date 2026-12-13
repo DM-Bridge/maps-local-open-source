@@ -128,9 +128,13 @@ class TransformationEngine:
         if not any(generates_key(table) for table in self._plan.tables.values()):
             return
         record = _col(config.RECORD_ID_COLUMN)
-        present = record.isNotNull() & record.rlike(r"\S")
-        missing = source.where(~F.coalesce(present, F.lit(False))).count()
-        shared = source.where(present).groupBy(record).count().where(F.col("count") > 1).count()
+        present = F.coalesce(record.rlike(r"\S"), F.lit(False))
+        groups = source.groupBy(F.when(present, record).alias("record_id")).count()
+        stats = groups.agg(
+            F.coalesce(F.sum(F.when(F.col("record_id").isNull(), F.col("count"))), F.lit(0)).alias("missing"),
+            F.count(F.when(F.col("record_id").isNotNull() & (F.col("count") > 1), 1)).alias("shared"),
+        ).first()
+        missing, shared = stats["missing"], stats["shared"]
         if missing or shared:
             raise errors.GateError(
                 errors.SOURCE_RECORD_ID_INVALID,
@@ -148,15 +152,18 @@ class TransformationEngine:
     def reconcile(self, results: list[TargetResult], input_count: int) -> None:
         self._rec.event(config.STAGE_RECONCILE, config.EVENT_STARTED, input_count=input_count)
         mismatches: list[str] = []
+        run_id = self._ctx["mapping_run_id"]
+        quarantine_by_target = (repository.count_run_by_target(self._spark, config.GOLD_QUARANTINE_TABLE, run_id)
+                                if len(results) > 1 else None)
         for item in results:
             if item.input_count != input_count:
                 mismatches.append(f"{item.table}: input count differs from Silver scope")
             if item.candidate_count + item.quarantine_count != item.input_count:
                 mismatches.append(f"{item.table}: candidate + quarantine != input")
             candidate = repository.count_run(self._spark, config.gold_candidate_table_identifier(item.table),
-                                             self._ctx["mapping_run_id"], item.table)
-            quarantine = repository.count_run(self._spark, config.GOLD_QUARANTINE_TABLE,
-                                              self._ctx["mapping_run_id"], item.table)
+                                             run_id, item.table)
+            quarantine = (quarantine_by_target.get(item.table, 0) if quarantine_by_target is not None else
+                          repository.count_run(self._spark, config.GOLD_QUARANTINE_TABLE, run_id, item.table))
             if candidate != item.candidate_count:
                 mismatches.append(f"{item.table}: candidate rows {candidate} != {item.candidate_count}")
             if quarantine != item.quarantine_count:
@@ -192,15 +199,17 @@ class TransformationEngine:
                                   conversion_failed_count=int(row["t"] or 0),
                                   validation_failed_count=int(row["v"] or 0))
             result.candidate_count = result.input_count - result.quarantine_count
-            self._rec.event(config.STAGE_TRANSFORM, config.EVENT_SUCCEEDED, input_count=result.input_count,
-                            success_count=result.input_count - result.conversion_failed_count,
-                            failure_count=result.conversion_failed_count, details=details)
-            self._rec.event(config.STAGE_TARGET_VALIDATE, config.EVENT_SUCCEEDED,
-                            input_count=result.input_count,
-                            success_count=result.input_count - result.validation_failed_count,
-                            failure_count=result.validation_failed_count,
-                            details={**details, "warned_rows": result.warned_count,
-                                     "quarantined_rows_total": result.quarantine_count})
+            # Both completions describe the same Spark action and precede all data writes.
+            self._rec.record_events(
+                (config.STAGE_TRANSFORM, config.EVENT_SUCCEEDED, dict(
+                    input_count=result.input_count, success_count=result.input_count - result.conversion_failed_count,
+                    failure_count=result.conversion_failed_count, details=details)),
+                (config.STAGE_TARGET_VALIDATE, config.EVENT_SUCCEEDED, dict(
+                    input_count=result.input_count, success_count=result.input_count - result.validation_failed_count,
+                    failure_count=result.validation_failed_count, details={
+                        **details, "warned_rows": result.warned_count,
+                        "quarantined_rows_total": result.quarantine_count})),
+            )
             self._write_candidate(frame, table, blocking, result)
             self._write_quarantine(frame, table, blocking, source, result, full_source)
             result.committed = True
@@ -309,8 +318,6 @@ class TransformationEngine:
             "batch_id": F.lit(ctx["batch_id"]), "silver_snapshot_id": F.lit(ctx["silver_snapshot_id"]),
             "created_at": F.current_timestamp(),
         }
-        rows = frame.where(~blocking).select(
-            *[metadata[name].alias(name) for name in config.CANDIDATE_METADATA_COLUMNS], *values)
         ident = config.gold_candidate_table_identifier(table.name)
         columns = [(name, "timestamp" if name == "created_at" else "string", True)
                    for name in config.CANDIDATE_METADATA_COLUMNS]
@@ -320,12 +327,17 @@ class TransformationEngine:
             self._recheck()  # approval may have been revoked since the gate
             # Also for zero rows: the table must exist for child FK checks and reconciliation.
             repository.ensure_table(self._spark, ident, columns)
+            if not result.candidate_count:
+                return
+            rows = frame.where(~blocking).select(
+                *[metadata[name].alias(name) for name in config.CANDIDATE_METADATA_COLUMNS], *values)
             # Columns kept from an earlier release are written as NULL.
             present = {name.casefold() for name in rows.columns}
             extra = [F.lit(None).cast(field.dataType).alias(field.name)
                      for field in self._spark.table(ident).schema.fields if field.name.casefold() not in present]
             repository.insert_missing(self._spark, rows.select("*", *extra), ident,
-                                      ("mapping_run_id", "target_table", "source_record_id"))
+                                      ("mapping_run_id", "target_table", "source_record_id"),
+                                      scope={"mapping_run_id": ctx["mapping_run_id"], "target_table": table.name})
 
         self._guarded(config.STAGE_CANDIDATE_WRITE, errors.CANDIDATE_WRITE_FAILED, table.name, write,
                       input_count=result.candidate_count, success_count=result.candidate_count)
@@ -370,13 +382,14 @@ class TransformationEngine:
         def write() -> None:
             # Use the counts already computed from the persisted classified frame.
             # Preserve first-use table creation and all nonempty or warning-only writes.
+            scope = {"mapping_run_id": ctx["mapping_run_id"], "target_table": table.name}
             if result.quarantine_count or not self._spark.catalog.tableExists(config.GOLD_QUARANTINE_TABLE):
                 repository.insert_missing(self._spark, quarantine, config.GOLD_QUARANTINE_TABLE,
-                                          ("mapping_run_id", "target_table", "source_record_id"))
+                                          ("mapping_run_id", "target_table", "source_record_id"), scope=scope)
             if (result.quarantine_count or result.warned_count
                     or not self._spark.catalog.tableExists(config.MAPPING_ROW_ISSUE_TABLE)):
                 repository.insert_missing(self._spark, issues, config.MAPPING_ROW_ISSUE_TABLE,
-                                          ("mapping_run_id", "target_table", "source_record_id", "rule_id"))
+                                          ("mapping_run_id", "target_table", "source_record_id", "rule_id"), scope=scope)
 
         self._guarded(config.STAGE_QUARANTINE_WRITE, errors.QUARANTINE_WRITE_FAILED, table.name, write,
                       input_count=result.quarantine_count, success_count=result.quarantine_count)

@@ -341,7 +341,7 @@ class RunControlTests(unittest.TestCase):
                         self.pipeline.gates, "check_authorization"), patch.object(
                         self.engine.repository, "ensure_table", create=True), patch.object(
                         self.engine.repository, "insert_missing", create=True,
-                        side_effect=lambda spark, frame, target, keys: written.append(target)):
+                        side_effect=lambda spark, frame, target, keys, *, scope: written.append((target, scope))):
                     engine._write_candidate(self.frame, table, self.blocking, self.engine.TargetResult(
                         table="first_target", input_count=1, candidate_count=1))
                     table.name = "second_target"
@@ -349,7 +349,8 @@ class RunControlTests(unittest.TestCase):
                         engine._write_candidate(self.frame, table, self.blocking, self.engine.TargetResult(
                             table="second_target", input_count=1, candidate_count=1))
                 self.assertEqual(failure.exception.code, errors.AUTHORIZATION_CHANGED_DURING_RUN)
-                self.assertEqual(written, [config.gold_candidate_table_identifier("first_target")])
+                self.assertEqual(written, [(config.gold_candidate_table_identifier("first_target"),
+                                            {"mapping_run_id": "x", "target_table": "first_target"})])
 
     def test_idempotency_key_cannot_be_reused_for_different_evidence(self):
         control = object.__new__(self.pipeline.MappingExecutionPipeline)
