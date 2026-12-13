@@ -156,20 +156,26 @@ def start_mapping(job_id: str, payload: dict) -> str:
             return job_id
         save(job)
         runs[job_id] = job
-    threading.Thread(target=execute_mapping, args=(job, payload), daemon=True).start()
+    threading.Thread(target=execute_mapping, args=(job, payload, time.monotonic()), daemon=True).start()
     return job_id
 
 
-def execute_mapping(job: dict, payload: dict) -> None:
+def execute_mapping(job: dict, payload: dict, queued_at: float) -> None:
     with _mapping_lock, slots:
+        acquired_at = time.monotonic()
         job.update(status="running", startedAt=now())
         save(job)
         start = time.monotonic()
+        timings = {"queueMs": round((acquired_at - queued_at) * 1000),
+                   "runningStateWriteMs": round((start - acquired_at) * 1000)}
         try:
             import mapping_runner
+            imported_at = time.monotonic()
+            timings["moduleImportMs"] = round((imported_at - start) * 1000)
             session = spark().newSession()
             spark_ready = time.monotonic()
-            result = mapping_runner.run(session, payload, job["run_id"])
+            timings["sparkSessionMs"] = round((spark_ready - imported_at) * 1000)
+            result = mapping_runner.run(session, payload, job["run_id"], timings)
             job.update(status="succeeded", result=result)
         except Exception as exc:
             job.update(status="failed", error=getattr(exc, "code", type(exc).__name__))
@@ -177,7 +183,7 @@ def execute_mapping(job: dict, payload: dict) -> None:
         else:
             job["sparkReadyMs"] = round((spark_ready - start) * 1000)
         finally:
-            job.update(endedAt=now(), elapsedMs=round((time.monotonic() - start) * 1000))
+            job.update(endedAt=now(), elapsedMs=round((time.monotonic() - start) * 1000), timings=timings)
             save(job)
 
 
