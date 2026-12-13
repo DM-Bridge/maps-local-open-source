@@ -95,24 +95,35 @@ public static class MappingReadinessEndpoints
             if (!string.Equals(run.Status, "succeeded", StringComparison.OrdinalIgnoreCase) || run.StartedAt is null || run.EndedAt is null)
                 return new(Unknown, "dq_run_unavailable");
 
-            // Read the sources directly. The Results view can refresh SQL metadata and caches by batch.
-            var sources = await bronze.GetTablesAsync(batchId, ct);
+            IReadOnlyList<string?>? sourceIds;
             if (selectedFiles is not null)
             {
-                sources = sources?.Where(source => selectedFiles.Contains(source.FileId, StringComparer.Ordinal)).ToArray();
-                if (sources?.Count != selectedFiles.Length) return new(Unknown, "dq_evidence_unavailable");
+                // The registered file must also contain at least one row for this batch.
+                var registered = await db.BatchFiles.AsNoTracking().Where(file => file.BatchId == batchId)
+                    .Select(file => file.Id).ToListAsync(ct);
+                var known = registered.Select(id => id.ToString("D")).ToHashSet(StringComparer.Ordinal);
+                if (selectedFiles.Any(id => !known.Contains(id))) return new(Unknown, "dq_evidence_unavailable");
+                using var measure = LocalAiMetrics.MeasureCurrent("bronze_selected");
+                sourceIds = await bronze.GetPopulatedFileIdsAsync(batchId, selectedFiles, ct);
+                if (sourceIds is null || sourceIds.Count != selectedFiles.Length ||
+                    !sourceIds.ToHashSet(StringComparer.Ordinal).SetEquals(selectedFiles))
+                    return new(Unknown, "dq_evidence_unavailable");
             }
-            var runs = await meta.GetRunsAsync(batchId, ct);
-            var silverRows = await silver.GetAsync(batchId, ct);
+            else
+                sourceIds = (await bronze.GetTablesAsync(batchId, ct))?.Select(source => source.FileId).ToArray();
+            IReadOnlyList<DqRunRow>? runs;
+            IReadOnlyList<SilverLoadRow>? silverRows;
+            using (LocalAiMetrics.MeasureCurrent("dq_history")) runs = await meta.GetRunsAsync(batchId, ct);
+            using (LocalAiMetrics.MeasureCurrent("silver_history")) silverRows = await silver.GetAsync(batchId, ct);
             var decisions = await db.Decisions.AsNoTracking()
                 .Where(row => row.BatchId == batchId && row.Stage == "DQ 리뷰" &&
                     row.Action != "되돌림" && row.RevertedByDecisionId == null).ToListAsync(ct);
-            var check = EvaluateDq(run, sources, runs is null ? null : new MetaResults([], runs, []), decisions, silverRows, batchId);
+            var check = EvaluateDqFiles(run, sourceIds, runs, decisions, silverRows, batchId);
             // Entry only: a completed current Silver job can cover temporarily invisible SQL history.
             // Never substitute job status for pinned review evidence or execution authorization.
-            if (allowProgressFallback && sources is not null && runs is not null &&
+            if (allowProgressFallback && sourceIds is not null && runs is not null &&
                 (check.Reason is "silver_history_unavailable" or "dq_source_revision_unverified"))
-                check = await CheckEntrySilverProgressAsync(batchId, sources, runs, decisions, silverRows, fabric, check, ct);
+                check = await CheckEntrySilverProgressAsync(batchId, sourceIds, runs, decisions, silverRows, fabric, check, ct);
             var sameRun = await db.Batches.AsNoTracking().AnyAsync(row => row.Id == batchId &&
                 row.ProfilingRunId == batch.ProfilingRunId && row.FabricRunId == batch.FabricRunId &&
                 row.FinishedAt == null && row.RejectedAt == null, ct);
@@ -124,16 +135,16 @@ public static class MappingReadinessEndpoints
         }
     }
 
-    static async Task<Check> CheckEntrySilverProgressAsync(Guid batchId, IReadOnlyList<BronzeTableInfo> sources,
+    static async Task<Check> CheckEntrySilverProgressAsync(Guid batchId, IReadOnlyList<string?> sourceIds,
         IReadOnlyList<DqRunRow> runs, IReadOnlyList<Decision> decisions, IReadOnlyList<SilverLoadRow>? rows,
         IFabricGateway fabric, Check unavailable, CancellationToken ct)
     {
         // EvaluateDq already verified the current profiling interval, DQ and approval for every source.
         // Check each file independently: an absent row must not hide an invalid row for a sibling file.
         var completedRuns = new Dictionary<string, bool>(StringComparer.Ordinal);
-        foreach (var source in sources)
+        foreach (var id in sourceIds)
         {
-            if (source.FileId is not { } id) return unavailable;
+            if (id is null) return unavailable;
             var dq = runs.Where(row => row.FileId == id).OrderByDescending(row => row.StartedAt)
                 .ThenByDescending(row => row.AttemptNo).FirstOrDefault();
             if (dq?.CompletedAt is not { } completedAt) return unavailable;
@@ -163,7 +174,7 @@ public static class MappingReadinessEndpoints
             }
             if (!succeeded) return unavailable;
         }
-        return sources.Count > 0 ? new(Complete, "silver_progress_completed") : unavailable;
+        return sourceIds.Count > 0 ? new(Complete, "silver_progress_completed") : unavailable;
     }
 
     static async Task<IResult> ReadDeliveryAsync(Guid batchId, MapsDbContext db, IFabricGateway fabric,
@@ -269,18 +280,21 @@ public static class MappingReadinessEndpoints
     internal static Check EvaluateDq(FabricRunInfo run, IReadOnlyList<BronzeTableInfo>? sources,
         MetaResults? results, IReadOnlyList<Decision> decisions,
         // 2026-11-23(월) [Silver 반영 근거를 데이터 팀 이력으로 확인하려고] Silver 적재 이력과 배치 ID 인자 추가 (없으면 이전처럼 판본 미확인)
-        IReadOnlyList<SilverLoadRow>? silverRows = null, Guid? batchId = null)
+        IReadOnlyList<SilverLoadRow>? silverRows = null, Guid? batchId = null) =>
+        EvaluateDqFiles(run, sources?.Select(source => source.FileId).ToArray(), results?.Runs, decisions, silverRows, batchId);
+
+    static Check EvaluateDqFiles(FabricRunInfo run, IReadOnlyList<string?>? ids, IReadOnlyList<DqRunRow>? runs,
+        IReadOnlyList<Decision> decisions, IReadOnlyList<SilverLoadRow>? silverRows, Guid? batchId)
     {
-        if (sources is not { Count: > 0 } || results is null || run.StartedAt is null || run.EndedAt is null)
+        if (ids is not { Count: > 0 } || runs is null || run.StartedAt is null || run.EndedAt is null)
             return new(Unknown, "dq_evidence_unavailable");
-        var ids = sources.Select(source => source.FileId).ToArray();
-        if (ids.Any(string.IsNullOrWhiteSpace) || ids.Distinct().Count() != ids.Length)
+        if (ids.Any(string.IsNullOrWhiteSpace) || ids.Distinct().Count() != ids.Count)
             return new(Unknown, "dq_evidence_unavailable");
 
         var latestDqRunIds = new Dictionary<string, string>();
         foreach (var id in ids)
         {
-            var latest = results.Runs.Where(row => row.FileId == id)
+            var latest = runs.Where(row => row.FileId == id)
                 .OrderByDescending(row => row.StartedAt).ThenByDescending(row => row.AttemptNo).FirstOrDefault();
             if (latest is null || latest.StartedAt is null || latest.StartedAt < run.StartedAt || latest.StartedAt > run.EndedAt)
                 return new(Unknown, "dq_run_revision_unverified");

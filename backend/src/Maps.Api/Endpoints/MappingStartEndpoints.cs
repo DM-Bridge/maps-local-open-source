@@ -36,7 +36,9 @@ public static class MappingStartEndpoints
             if (fileId is null)
             {
                 var selectedFiles = design?.Policy?.Sources is { Length: 1 } single ? new[] { single[0].FileId } : null;
-                var dq = await MappingReadinessEndpoints.CheckDqAsync(batch, db, fabric, bronze, meta, silver, ct, selectedFiles, allowProgressFallback: true);
+                MappingReadinessEndpoints.Check dq;
+                using (LocalAiMetrics.Measure(context, "entry_readiness"))
+                    dq = await MappingReadinessEndpoints.CheckDqAsync(batch, db, fabric, bronze, meta, silver, ct, selectedFiles, allowProgressFallback: true);
                 if (dq.State != MappingReadinessEndpoints.Complete) return Blocked("MAPPING_START_DQ_SILVER_REQUIRED");
                 entryProgressFallback = dq.Reason == "silver_progress_completed";
             }
@@ -53,13 +55,11 @@ public static class MappingStartEndpoints
                 return Blocked("MAPPING_START_PHYSICAL_TARGET_REQUIRED");
             if (TargetSourceBinding.SelectForMapping(design, fileId) is not { } source)
                 return Blocked("MAPPING_START_SOURCE_BINDING_REQUIRED");
-            var resolved = await TargetSourceBinding.ResolveAsync(batchId,
+            var resolved = await TargetSourceBinding.ResolveWithViewsAsync(batchId,
                 [new TargetSourceReference(source.FileId, source.SchemaRevision)], db, bronze, schemas, ct);
-            if (resolved is not { Length: 1 } || resolved[0] != source)
+            if (resolved is not { Length: 1 } || resolved[0].Binding != source)
                 return Blocked("MAPPING_START_SOURCE_CHANGED");
-            var view = await BronzeSourceEndpoints.CurrentViewAsync(batchId, source.FileId, schemas, ct);
-            if (view is null || view.State != SourceSchemaEvaluator.Ready || view.Revision != source.SchemaRevision)
-                return Blocked("MAPPING_START_SOURCE_CHANGED");
+            var view = resolved[0].View;
             var pin = await evidence.ReadAsync(batch, source.FileId, view, ct);
             if (pin is null && entryProgressFallback)
             {

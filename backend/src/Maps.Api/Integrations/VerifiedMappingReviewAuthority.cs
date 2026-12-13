@@ -32,6 +32,7 @@ public sealed class MappingReviewEvidenceReader(MapsDbContext db, IFabricGateway
     internal async Task<MappingReviewEvidence[]?> ReadSelectedAsync(Batch batch,
         IReadOnlyDictionary<string, SourceSchemaView> selected, CancellationToken ct)
     {
+        using var measure = LocalAiMetrics.MeasureCurrent("review_evidence");
         if (batch.FinishedAt is not null || batch.RejectedAt is not null || batch.ReviewedAt is null ||
             !Present(batch.ProfilingRunId) || selected.Count == 0 ||
             selected.Any(item => !Guid.TryParseExact(item.Key, "D", out _) || item.Value.State != SourceSchemaEvaluator.Ready))
@@ -51,8 +52,10 @@ public sealed class MappingReviewEvidenceReader(MapsDbContext db, IFabricGateway
             }
             var run = await fabric.GetProfilingRunAsync(batch.ProfilingRunId!, ct);
             if (run is null) return null;
-            var runs = await meta.GetRunsAsync(batch.Id, ct);
-            var history = await silver.GetAsync(batch.Id, ct);
+            IReadOnlyList<DqRunRow>? runs;
+            IReadOnlyList<SilverLoadRow>? history;
+            using (LocalAiMetrics.MeasureCurrent("dq_history")) runs = await meta.GetRunsAsync(batch.Id, ct);
+            using (LocalAiMetrics.MeasureCurrent("silver_history")) history = await silver.GetAsync(batch.Id, ct);
             if (runs is null || history is null) return null;
             var decisions = await db.Decisions.AsNoTracking().Where(d => d.BatchId == batch.Id &&
                 d.Stage == SilverLoad.Stage && d.RevertedByDecisionId == null).ToListAsync(ct);
@@ -133,6 +136,7 @@ public sealed class VerifiedMappingReviewAuthority(MapsDbContext db, IBronzeRead
 
     public async Task<MappingAuthorityResult> CheckAsync(Guid batchId, Guid? fileId, CancellationToken ct)
     {
+        using var measure = LocalAiMetrics.MeasureCurrent("review_authority");
         try
         {
             var batch = await db.Batches.AsNoTracking().SingleOrDefaultAsync(b => b.Id == batchId &&
@@ -144,12 +148,6 @@ public sealed class VerifiedMappingReviewAuthority(MapsDbContext db, IBronzeRead
             if (target is null) return Denied();
             var design = await TargetDesignSelectionStore.ReadDesignAsync(batch, active, target, targets, ct);
             if (design is null || TargetSourceBinding.SelectForMapping(design, fileId) is not { } source) return Denied();
-            var resolved = await TargetSourceBinding.ResolveAsync(batchId,
-                [new TargetSourceReference(source.FileId, source.SchemaRevision)], db, bronze, schemas, ct);
-            if (resolved is not { Length: 1 } || resolved[0] != source) return Denied();
-            var view = await BronzeSourceEndpoints.CurrentViewAsync(batchId, source.FileId, schemas, ct);
-            if (view is null || view.State != SourceSchemaEvaluator.Ready || view.Revision != source.SchemaRevision)
-                return Denied();
             var others = TargetEndpoints.OtherConfirmedRevisions(db, batchId, target.Version);
             var records = db.MappingResultRecords.AsNoTracking().Where(r => r.BatchId == batchId);
             records = fileId is null
@@ -159,7 +157,14 @@ public sealed class VerifiedMappingReviewAuthority(MapsDbContext db, IBronzeRead
             if (record is null || !record.ObjectKey.StartsWith(MappingResultRegistrar.KeyPrefix, StringComparison.Ordinal) ||
                 record.TargetVersion != target.Version || record.TargetFingerprint != target.DocumentFingerprint ||
                 record.StructureFingerprint != target.StructureFingerprint) return Denied();
-            using var verified = await WebResultVerifier.VerifyAsync(batch, active, record, results, targets, schemas, ct);
+            var resolved = await TargetSourceBinding.ResolveWithViewsAsync(batchId,
+                [new TargetSourceReference(source.FileId, source.SchemaRevision)], db, bronze, schemas, ct);
+            if (resolved is not { Length: 1 } || resolved[0].Binding != source) return Denied();
+            var view = resolved[0].View;
+            VerifiedResult result;
+            using (LocalAiMetrics.MeasureCurrent("verify_result"))
+                result = await WebResultVerifier.VerifyCurrentAsync(batch, record, results, target, source.FileId, view, ct);
+            using var verified = result;
             if (verified.Failure != ResultFailure.None) return Denied();
             var envelope = verified.Envelope;
             if (envelope.GetProperty("kind").GetString() is not (MappingResultRegistrar.RuleKind or MappingResultRegistrar.AiKind) ||

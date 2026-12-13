@@ -31,6 +31,15 @@ public static class TargetSourceBinding
         IReadOnlyList<TargetSourceReference> references, MapsDbContext db, IBronzeReader bronze,
         ISourceSchemaReader schemas, CancellationToken ct)
     {
+        var resolved = await ResolveWithViewsAsync(batchId, references, db, bronze, schemas, ct);
+        return resolved?.Select(result => result.Binding).ToArray();
+    }
+
+    internal static async Task<(Stage12SourceBinding Binding, SourceSchemaView View)[]?> ResolveWithViewsAsync(Guid batchId,
+        IReadOnlyList<TargetSourceReference> references, MapsDbContext db, IBronzeReader bronze,
+        ISourceSchemaReader schemas, CancellationToken ct)
+    {
+        using var measure = LocalAiMetrics.MeasureCurrent("source_binding");
         if (references.Count is < 1 or > 32 || references.Any(r => r is null ||
             !Guid.TryParseExact(r.FileId, "D", out var id) || id == Guid.Empty ||
             id.ToString("D") != r.FileId || r.SchemaRevision is not { Length: 64 } ||
@@ -43,7 +52,7 @@ public static class TargetSourceBinding
         if (references.Any(r => !known.Contains(r.FileId!))) return null;
         var tables = await bronze.GetSelectedSchemasAsync(batchId, references.Select(reference => reference.FileId!).ToArray(), ct);
         if (tables is null) return null;
-        var resolved = new List<Stage12SourceBinding>();
+        var resolved = new List<(Stage12SourceBinding Binding, SourceSchemaView View)>();
         foreach (var reference in references.OrderBy(r => r.FileId, StringComparer.Ordinal))
         {
             var matches = tables.Where(t => t.FileId == reference.FileId).ToArray();
@@ -54,8 +63,8 @@ public static class TargetSourceBinding
                 !matches[0].Columns.SequenceEqual(view.Columns.Select(c => c.Name), StringComparer.Ordinal)) return null;
             // The system label is storage provenance, not an invented upstream customer system.
             // Use the actual Bronze table name, not a customer file name or guessed Silver table.
-            resolved.Add(new(SystemId, reference.FileId!, reference.FileId!, view.Revision,
-                SystemLabel, matches[0].Name));
+            resolved.Add((new(SystemId, reference.FileId!, reference.FileId!, view.Revision,
+                SystemLabel, matches[0].Name), view));
         }
         return resolved.ToArray();
     }
