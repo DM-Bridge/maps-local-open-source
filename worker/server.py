@@ -298,6 +298,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {k: run[k] for k in ("status", "startedAt", "endedAt", "failureReason", "steps")})
         self.send_json(404, {"error": "경로를 찾을 수 없습니다."})
 
+    def spark_lookup(self, read, *args):
+        if self.headers.get("X-Maps-Measure-Spark-Jobs") != "1":
+            return self.send_json(200, read(*args))
+        from mapping_runner import mapping_job_metrics
+
+        timings = {}
+        with mapping_job_metrics(spark(), f"lookup-{uuid.uuid4()}", timings):
+            result = read(*args)
+        return self.send_json(200, {**result, **timings})
+
     def do_POST(self):
         parts = urlsplit(self.path).path.strip("/").split("/")
         try:
@@ -313,9 +323,9 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ["bronze", "tables"]:
                 return self.send_json(200, bronze_tables(str(body["batch_id"])))
             if parts == ["bronze", "schemas"]:
-                return self.send_json(200, bronze_schemas(body["file_ids"]))
+                return self.spark_lookup(bronze_schemas, body["file_ids"])
             if parts == ["query"]:
-                return self.send_json(200, query(body["sql"], body.get("args")))
+                return self.spark_lookup(query, body["sql"], body.get("args"))
         except (KeyError, ValueError, json.JSONDecodeError) as exc:
             return self.send_json(400, {"error": f"{type(exc).__name__}: {exc}"})
         except Exception as exc:

@@ -82,6 +82,7 @@ public sealed class ExecutionReleaseStore(MapsDbContext db, MappingExecutionEvid
 
     public async Task<MappingExecutionInput?> CurrentAsync(MappingExecutionRelease release, CancellationToken ct)
     {
+        using var measure = Maps.Api.Endpoints.LocalAiMetrics.MeasureCurrent("execution_current");
         var input = MappingExecutionEvidence.Deserialize(release.InputJson);
         if (input.Delivery.BatchId != release.BatchId || input.Delivery.CustomerId != release.CustomerId ||
             input.Delivery.FileId != release.FileId.ToString("D") ||

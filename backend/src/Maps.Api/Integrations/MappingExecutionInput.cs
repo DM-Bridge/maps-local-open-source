@@ -76,13 +76,14 @@ public sealed class MappingExecutionEvidence(MapsDbContext db, ITargetDocumentRe
             fileId = selectedFileId;
         }
 
-        var mapping = await TargetMappingDelivery.ReadAsync(
+        var execution = await TargetMappingDelivery.ReadExecutionAsync(
             db, batch, decision, target, design,
             authority, targets, results, schemas, ct, fileId);
-        if (mapping is null || mapping.ResultVersion != pin.MappingResultVersion ||
+        if (execution?.Mapping is not { } mapping || mapping.ResultVersion != pin.MappingResultVersion ||
             mapping.ResultFingerprint != pin.MappingResultFingerprint || ColumnMappingDelivery.Revision(mapping) != pin.MappingRevision ||
             mapping.Source.FileId != pin.FileId || mapping.Source.SchemaId != pin.SourceSchemaId ||
             mapping.Source.SchemaHash != pin.SourceSchemaSha256 || mapping.Source.TypeProfileSha256 != pin.TypeProfileSha256) return null;
+        if (execution.Evidence is { } verifiedEvidence) return verifiedEvidence;
         var source = await BronzeSourceEndpoints.CurrentViewAsync(batch.Id, pin.FileId, schemas, ct);
         if (source is null || source.Revision != mapping.Source.SchemaRevision ||
             source.TypeProfileSha256 != pin.TypeProfileSha256) return null;

@@ -12,7 +12,19 @@ internal sealed class LocalAiMetrics
     long searchMs, inferenceMs, loadingMs, promptMs, modelMs, promptTokens, outputTokens, calls, cacheHits;
     decimal estimatedCloudUsd;
     readonly ConcurrentDictionary<string, (long Ticks, int Count)> stages = new();
-    long searchCalls;
+    long searchCalls, workerSparkJobs, measuredWorkerSparkLookups;
+    bool trackWorkerSparkJobs;
+
+    internal static bool TrackWorkerSparkJobs => Current.Value?.trackWorkerSparkJobs == true;
+
+    internal static void RecordWorkerSparkJobs(int jobs)
+    {
+        if (Current.Value is { trackWorkerSparkJobs: true } metrics)
+        {
+            Interlocked.Increment(ref metrics.measuredWorkerSparkLookups);
+            Interlocked.Add(ref metrics.workerSparkJobs, jobs);
+        }
+    }
 
     internal static LocalAiMetrics? For(HttpContext context) => context.Items[typeof(LocalAiMetrics)] as LocalAiMetrics;
 
@@ -66,6 +78,7 @@ internal sealed class LocalAiMetrics
 
     string Timing() => FormattableString.Invariant(
         $"api;dur={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}, search;dur={searchMs}, model;dur={modelMs}, load;dur={loadingMs}, prompt;dur={promptMs}, generation;dur={inferenceMs}") +
+        (measuredWorkerSparkLookups > 0 ? FormattableString.Invariant($", worker_spark_jobs;desc=\"jobs={workerSparkJobs} lookups={measuredWorkerSparkLookups}\"") : "") +
         string.Concat(stages.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair =>
             FormattableString.Invariant($", {pair.Key};dur={TimeSpan.FromTicks(pair.Value.Ticks).TotalMilliseconds:F2};desc=\"calls={pair.Value.Count}\"")));
 
@@ -94,7 +107,11 @@ internal sealed class LocalAiMetrics
                 path.EndsWith("/ai-mapping-readiness", StringComparison.Ordinal) ||
                 path.Contains("/target/source-join/", StringComparison.Ordinal))
             {
-                var metrics = new LocalAiMetrics();
+                var metrics = new LocalAiMetrics
+                {
+                    trackWorkerSparkJobs = path.StartsWith("/api/internal/mapping-execution/", StringComparison.Ordinal) &&
+                        !path.Contains("/gold-load/", StringComparison.Ordinal),
+                };
                 context.Items[typeof(LocalAiMetrics)] = metrics;
                 context.Response.OnStarting(() => { metrics.SetHeaders(context.Response); return Task.CompletedTask; });
                 var previous = Current.Value;

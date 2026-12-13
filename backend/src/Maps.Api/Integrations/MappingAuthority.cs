@@ -1,8 +1,16 @@
 // 2026-11-22(일) [표준화 확정 · 타겟 확정 · DQ 판본 검증이 아직 없어서] 매핑을 바꿀 수 있는지와 현재 판본을 돌려주는 인터페이스 추가 (기본 구현은 항상 막음)
+using Maps.Api.Endpoints;
+
 namespace Maps.Api.Integrations;
 
 public record MappingBinding(string ResultVersion, string ResultFingerprint, string TargetVersion, string TargetFingerprint);
-public record MappingAuthorityResult(bool Allowed, MappingBinding? Binding, MappingReviewScope? Scope = null);
+public record MappingAuthorityResult(bool Allowed, MappingBinding? Binding, MappingReviewScope? Scope = null)
+{
+    internal VerifiedExecutionReview? ExecutionReview { get; init; }
+}
+
+internal sealed record VerifiedExecutionReview(Guid DecisionId, SourceSchemaView Source,
+    MappingReviewEvidence Evidence, System.Text.Json.JsonElement Envelope);
 
 public interface IMappingAuthority
 {

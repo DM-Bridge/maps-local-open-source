@@ -882,7 +882,8 @@ public static partial class MappingExecutionEndpoints
             string? uri;
             try
             {
-                uri = await packages.WriteAsync(releaseId, input, result.PackageText, result.PackageSha256, ct);
+                using (LocalAiMetrics.MeasureCurrent("execution_package_write"))
+                    uri = await packages.WriteAsync(releaseId, input, result.PackageText, result.PackageSha256, ct);
             }
             catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException)
             {
