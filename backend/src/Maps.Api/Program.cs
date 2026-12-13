@@ -34,7 +34,7 @@ var entraClient = builder.Configuration["Entra:ClientId"];
 if (!string.IsNullOrWhiteSpace(entraTenant) && !string.IsNullOrWhiteSpace(entraClient))
     builder.Services.AddEntraAuth(entraTenant, entraClient);
 // 2026-12-09(수) [공개 저장소에서 헤더 하나로 관리자가 되는 것을 막으려고] 개발용 로그인은 Development 환경에서만 등록하고, 그 밖의 환경은 Entra 설정이 없으면 시작하지 않도록 수정
-else if (builder.Environment.IsDevelopment())
+else if (builder.Environment.IsDevelopment() && builder.Configuration.GetValue("DevelopmentAuth:Enabled", true))
     builder.Services.AddAuthentication(DevAuthHandler.SchemeName).AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, DevAuthHandler>(DevAuthHandler.SchemeName, null);
 else
     throw new InvalidOperationException("Entra:TenantId · Entra:ClientId 가 설정되지 않았어요. 개발용 로그인은 Development 환경에서만 쓸 수 있어요.");
@@ -120,8 +120,15 @@ else
 // 2026-11-16(월) [제출 완료 화면의 Teams 알림(SCR-012)]을 보내려고 Teams 웹후크 주소가 있으면 전송기를 쓰도록 추가 (적재 결과는 같은 건수를 쓰도록 캐시 서비스 등록)
 builder.Services.AddMemoryCache();
 builder.Services.AddSingleton<DirectCsvPreviewCache>();
+builder.Services.AddSingleton<LocalAiRecommendationCache>();
+builder.Services.AddSingleton<OpenAiBudget>();
+builder.Services.AddSingleton<OpenAiResponsesProvider>();
 // The Azure model client is opt-in and never called during application startup.
 builder.Services.AddHttpClient("maps-openai", client => client.Timeout = TimeSpan.FromSeconds(25));
+builder.Services.AddHttpClient("maps-openai-public", client => client.Timeout = Timeout.InfiniteTimeSpan)
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddHttpClient("maps-ollama", client => client.Timeout = Timeout.InfiniteTimeSpan)
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false });
 builder.Services.AddHttpClient("maps-search", client => client.Timeout = TimeSpan.FromSeconds(10))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<BronzeSnapshotService>();
@@ -229,6 +236,7 @@ builder.Services.AddSwaggerGen();
 builder.Services.AddLocalWorker(builder.Configuration);
 
 var app = builder.Build();
+LocalAiMetrics.Enable(app);
 
 // 2026-12-09(수) [로컬 docker compose 첫 실행 때 빈 DB에 표를 만들려고] Database:MigrateOnStart가 true이고 연결 문자열이 있으면 시작할 때 마이그레이션 적용 추가
 // 2026-12-09(수) [SQL Server 컨테이너가 늦게 떠서 첫 연결이 실패해 API가 멈춘 문제로] 연결에 실패하면 5초 간격으로 최대 60번 다시 시도하도록 수정
