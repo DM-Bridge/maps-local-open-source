@@ -12,7 +12,7 @@ import { AgentIcon } from '../aiLocal/AgentIcons';
 import { prepareAgentQuestion, maskAgentText, sanitizeAgentHistory } from '../aiLocal/agentPrivacy.mjs';
 import { AgentAssistantTurn, MappingAgentFrame } from './MappingAgentFrame';
 import { OperationalWorkbookButton } from './OperationalWorkbookButton';
-import { MappingExecutionPanel, RetryIconButton } from './MappingExecutionPanel';
+import { MappingExecutionPanel, RetryIconButton, type DeliveryLookupState } from './MappingExecutionPanel';
 import type { StatusTone } from '../../data/mappingExecution';
 import '../aiLocal/aiAgent.css';
 import './mapping.css';
@@ -150,7 +150,7 @@ function FileReviewPanel({ batchId, onExit, initialTarget, inventoryRows, render
     setError('');
     setMessage('');
     let saved = false;
-    setDeliveryKey(undefined);
+    if (write || prepare) setDeliveryKey(undefined);
     try {
       if (prepare) {
         await api.start(batchId, undefined, initialTarget?.revision, fileId);
@@ -190,6 +190,7 @@ function FileReviewPanel({ batchId, onExit, initialTarget, inventoryRows, render
       setError(saved ? '서버 결정 응답은 성공했지만 재조회하지 못했어요. 새로고침으로 확인해 주세요.'
         : e instanceof Error ? e.message : '서버 검토 요청에 실패했어요.');
     } finally {
+      setDeliveryRefresh(value => value + 1);
       locked.current = false;
       setBusy(false);
     }
@@ -277,7 +278,6 @@ function FileReviewPanel({ batchId, onExit, initialTarget, inventoryRows, render
     setBusy(true);
     setError('');
     setMessage('');
-    setDeliveryKey(undefined);
     const expected = reviewDeliveryKey(snapshot);
     try {
       // Recheck the exact decisions before and after the existing server delivery endpoint.
@@ -287,12 +287,12 @@ function FileReviewPanel({ batchId, onExit, initialTarget, inventoryRows, render
       if (reviewDeliveryKey(before) !== expected) throw new Error('검토 판본이 변경됐어요. 현재 결정을 다시 확인해 주세요.');
       setDeliveryProgress('타겟모델과 매핑을 저장하고 현재 판본을 검증하는 중입니다.');
       await api.publish(before, fileId);
+      setDeliveryKey(expected);
       setDeliveryProgress('전달 후 서버 승인 판본을 다시 확인하는 중입니다.');
       const after = await api.read(batchId, undefined, fileId);
       assertSelectedTarget(after, initialTarget);
       setSnapshot(after);
       if (reviewDeliveryKey(after) !== expected) throw new Error('전달 후 검토 판본이 변경됐어요. 현재 판본을 다시 검토해 주세요.');
-      setDeliveryKey(expected);
       setMessage('');
     } catch (e) {
       const detail = e instanceof Error ? e.message : '전달 결과를 확인하지 못했어요.';
@@ -450,13 +450,20 @@ function FileReviewPanel({ batchId, onExit, initialTarget, inventoryRows, render
           disabled={busy || executionBusy || executionPreparing || !complete} render={render} />,
         finish: (side: ReactNode, workbookLog: ReactNode) => {
             // 2026-11-30(월) [AI 매핑 버튼 배치 요청]으로 매핑결과저장 · 타겟모델저장 · 매핑엔진실행을 한 줄로 모으고, 오른쪽에 새로고침 아래 타겟모델 Excel 다운로드를 두도록 수정
-            const renderFinish = (executionButtons: ReactNode, executionLog: ReactNode, executionStatus?: { text: string; tone: StatusTone; candidateReady: boolean; deliveryVerified: boolean }) => {
+            const renderFinish = (executionButtons: ReactNode, executionLog: ReactNode, executionStatus?: { text: string; tone: StatusTone; candidateReady: boolean; deliveryVerified: boolean; deliveryLookup: DeliveryLookupState }) => {
               const delivered = executionStatus?.deliveryVerified === true;
+              const deliveryLookup = executionStatus?.deliveryLookup;
+              const canSaveTarget = deliveryLookup === 'missing' || (deliveryLookup === 'unavailable' && !publishedInSession);
+              const retryTargetSave = publishedInSession && deliveryLookup === 'missing';
               const steps: { key: string; label: string; text: string; tone: StatusTone }[] = [
                 { key: 'save', label: '매핑결과저장', tone: saveError ? 'err' : operation === 'save' ? 'run' : complete ? 'done' : allReviewed ? 'now' : 'next',
                   text: operation === 'save' ? deliveryProgress : complete ? '전체 컬럼 DB 저장 완료' : allReviewed ? '전체 검토 완료 · DB 저장 대기' : `미검토 원본 ${snapshot.scope.sources.length-decisions.length}개 · 미저장 검토 ${drafts.length}개` },
-                { key: 'publish', label: '타겟모델 저장', tone: publishError ? 'err' : operation === 'publish' ? 'run' : delivered ? 'done' : complete ? 'now' : 'next',
-                  text: operation === 'publish' ? deliveryProgress : delivered ? '타겟모델 저장 이력 및 현재 판본 확인 완료 · 데이터팀 수신 별도 확인 필요' : publishedInSession ? '타겟모델 및 매핑 저장 완료' : complete ? '타겟모델 저장 필요' : '타겟모델 저장 대기 · DB 저장 필요' },
+                { key: 'publish', label: '타겟모델 저장', tone: publishError ? 'err' : operation === 'publish' ? 'run' : delivered ? 'done' : deliveryLookup === 'checking' ? 'run' : deliveryLookup === 'failed' ? 'err' : complete ? 'now' : 'next',
+                  text: operation === 'publish' ? deliveryProgress : delivered ? '타겟모델 저장 이력 및 현재 판본 확인 완료 · 데이터팀 수신 별도 확인 필요'
+                    : deliveryLookup === 'checking' ? '현재 실행 릴리스와 저장 판본을 확인하는 중입니다.'
+                    : deliveryLookup === 'failed' ? '실행 상태 새로고침으로 저장 이력을 다시 확인해 주세요.'
+                    : retryTargetSave ? '저장 응답은 성공했지만 현재 실행 릴리스가 확인되지 않았어요. 타겟모델저장 재시도가 필요합니다.'
+                    : publishedInSession ? '타겟모델 및 매핑 저장 완료' : complete ? '타겟모델 저장 필요' : '타겟모델 저장 대기 · DB 저장 필요' },
                 { key: 'run', label: '매핑엔진 실행', tone: executionStatus?.tone ?? 'next', text: executionStatus?.text ?? '매핑엔진 실행 대기 · DB 저장 필요' },
               ];
               const current = steps.find(x => x.tone === 'err') ?? steps.find(x => x.tone === 'run') ?? steps.find(x => x.tone !== 'done') ?? steps[steps.length - 1];
@@ -464,8 +471,8 @@ function FileReviewPanel({ batchId, onExit, initialTarget, inventoryRows, render
               <div className="am-finish-toolbar" role="group" aria-label="매핑결과저장, 타겟모델저장, 매핑엔진 실행 버튼">
                 <button type="button" className="maps-local-button dark" disabled={busy || executionBusy || !allReviewed || !drafts.length}
                   onClick={() => void completeReview()}>매핑결과저장</button>
-                <button type="button" className="maps-local-button dark am-target-model-save" disabled={busy || executionBusy || executionPreparing || !complete || delivered}
-                  onClick={() => void publish()}>타겟모델저장</button>
+                <button type="button" className="maps-local-button dark am-target-model-save" disabled={busy || executionBusy || executionPreparing || !complete || delivered || !canSaveTarget}
+                  onClick={() => { if (canSaveTarget && !delivered) void publish(); }}>{retryTargetSave ? '타겟모델저장 재시도' : '타겟모델저장'}</button>
                 {executionButtons}
               </div>
               {/* 2026-11-30(월) [골드 테이블 적재하러 가기 버튼을 우측 상단으로 따로 빼 달라는 요청]으로 버튼을 오른쪽 열 맨 위로 이동 */}
