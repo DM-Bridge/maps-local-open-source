@@ -36,7 +36,9 @@ internal static class AzureOpenAiMappingSuggestionAssistant
                 entry => entry.Value.Where(term => term.Scope == "public_standard").ToArray(), StringComparer.Ordinal);
         if (references is not null) LocalAiRecommendationCache.IncludeReferences(context, references);
         // Only schema metadata and bounded, validated column descriptions are sent. No row values or customer records.
-        object[] messages =
+        object[] messages;
+        using (LocalAiMetrics.Measure(context, "prompt_build"))
+            messages = new object[]
         {
             new
             {
@@ -68,9 +70,15 @@ internal static class AzureOpenAiMappingSuggestionAssistant
         IReadOnlyDictionary<string, MappingAiAnswer>? fresh = null;
         var outputLimit = local ? Math.Min(6000, 192 * targets.Count + 192) : 6000;
         var answer = await AiChatCompletion.CompleteAsync(context, messages, outputLimit, 60,
-            validateCache: text => (fresh = Parse(text, sources, targets)).Count == targets.Count);
-        try { return fresh ?? Parse(answer, sources, targets); }
+            validateCache: text => (fresh = Validate(text)).Count == targets.Count);
+        try { return fresh ?? Validate(answer); }
         catch (JsonException) { throw new AzureEvidenceUnavailableException(); }
+
+        IReadOnlyDictionary<string, MappingAiAnswer> Validate(string? text)
+        {
+            using var measure = LocalAiMetrics.Measure(context, "recommendation_validation");
+            return Parse(text, sources, targets);
+        }
     }
 
     private static IReadOnlyDictionary<string, MappingAiAnswer> Parse(

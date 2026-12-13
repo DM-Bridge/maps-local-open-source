@@ -18,6 +18,8 @@ builder.Services.AddDbContext<MapsDbContext>(o =>
     if (string.IsNullOrWhiteSpace(conn)) o.UseInMemoryDatabase("maps-dev");
     // 2026-11-17(화) [서버리스 DB가 멈춰 있다 깨어날 때 첫 요청이 연결 시간 초과로 실패해서] 연결 시간을 60초로 늘리고 일시 오류 재시도 추가
     else o.UseSqlServer(WithConnectTimeout(conn), sql => sql.EnableRetryOnFailure(maxRetryCount: 5, maxRetryDelay: TimeSpan.FromSeconds(10), errorNumbersToAdd: null));
+    if (AiChatCompletion.IsLocal(builder.Configuration))
+        o.AddInterceptors(LocalAiSqlMetrics.Instance, LocalAiConnectionMetrics.Instance);
 });
 
 // 2026-11-17(화) [연결 문자열에 시간 제한이 없으면 기본 15초라 DB가 깨어나기 전에 끊겨서] 지정하지 않았을 때만 60초로 설정

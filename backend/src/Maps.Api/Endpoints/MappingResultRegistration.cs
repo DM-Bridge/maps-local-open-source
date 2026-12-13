@@ -213,7 +213,10 @@ public static class MappingResultRegistrar
         var writer = services.GetRequiredService<IMappingResultWriter>();
         if (!writer.Writable) return RegistrationOutcome.Skipped("store_not_configured");
         var db = services.GetRequiredService<MapsDbContext>();
-        var (response, bindings) = DirectCsvNative.BuildConfirmedMapping(view, target, ct);
+        JsonElement response;
+        IReadOnlyList<TargetBinding> bindings;
+        using (LocalAiMetrics.Measure(recommendation, "rule_candidates"))
+            (response, bindings) = DirectCsvNative.BuildConfirmedMapping(view, target, ct);
         var input = new WebResultInput(RuleKind, batch.Id, null, source.FileId, view,
             default, null, response, null, actor);
         if (recommendation is not null)
@@ -281,7 +284,9 @@ public static class MappingResultRegistrar
                     reason = answer?.Reason ?? "남은 원본 컬럼이 없어 추천을 보류합니다."
                 };
             }).ToArray();
-            var final = JsonSerializer.SerializeToElement(new
+            JsonElement final;
+            using (LocalAiMetrics.Measure(recommendation, "recommendation_payload"))
+                final = JsonSerializer.SerializeToElement(new
             {
                 mode = "mapping_ai_suggestions", revision = view.Revision, modelUsed,
                 approvalEligible = false, executionAllowed = false,
@@ -293,8 +298,10 @@ public static class MappingResultRegistrar
             var latest = await TargetEndpoints.ActiveAsync(db, batch.Id, ct);
             var latestResult = await scopedResults.OrderByDescending(r => r.Sequence)
                 .Select(r => (Guid?)r.Id).FirstOrDefaultAsync(ct);
-            var latestView = await BronzeSourceEndpoints.CurrentViewAsync(batch.Id, source.FileId,
-                services.GetRequiredService<ISourceSchemaReader>(), ct);
+            SourceSchemaView? latestView;
+            using (LocalAiMetrics.Measure(recommendation, "post_model_source"))
+                latestView = await BronzeSourceEndpoints.CurrentViewAsync(batch.Id, source.FileId,
+                    services.GetRequiredService<ISourceSchemaReader>(), ct);
             var latestEvidence = latestView is null || latestView.Revision != view.Revision ||
                 latestView.SchemaId != view.SchemaId || latestView.SchemaHash != view.SchemaHash || latestView.TypeProfileSha256 != view.TypeProfileSha256
                 ? null : await services.GetRequiredService<MappingReviewEvidenceReader>().ReadAsync(batch, source.FileId, latestView, ct);
@@ -304,7 +311,8 @@ public static class MappingResultRegistrar
                 return RegistrationOutcome.Skipped("MAPPING_AI_SCOPE_CHANGED");
             input = input with { Kind = AiKind, Response = final, RuleMapping = mapping };
         }
-        return await StoreAsync(db, writer, batch, input, target, bindings, evidence, ct);
+        using (LocalAiMetrics.Measure(recommendation, "result_store"))
+            return await StoreAsync(db, writer, batch, input, target, bindings, evidence, ct);
     }
 
     static async Task<RegistrationOutcome> StoreAsync(MapsDbContext db, IMappingResultWriter writer,
@@ -425,11 +433,26 @@ public static class MappingResultRegistrar
 public static class WebResultVerifier
 {
     public static async Task<VerifiedResult> VerifyAsync(Batch batch, Decision active, MappingResultRecord record, IMappingResultReader results,
-        ITargetDocumentReader targets, ISourceSchemaReader sources, CancellationToken ct)
+        ITargetDocumentReader targets, ISourceSchemaReader sources, CancellationToken ct) =>
+        await VerifyCoreAsync(batch, record, results, () => ConfirmedTargetReader.ReadAsync(batch, active, targets, ct),
+            async fileId =>
+            {
+                var registry = await sources.GetRegistryAsync(batch.Id, fileId, ct);
+                return registry is null ? null : SourceSchemaEvaluator.Evaluate(batch.Id, fileId, registry).Item1;
+            }, ct);
+
+    // Use the authoritative snapshots already verified in this gate, never a prior request's snapshots.
+    internal static Task<VerifiedResult> VerifyCurrentAsync(Batch batch, MappingResultRecord record,
+        IMappingResultReader results, ConfirmedTarget target, string fileId, SourceSchemaView view, CancellationToken ct) =>
+        VerifyCoreAsync(batch, record, results, () => Task.FromResult<ConfirmedTarget?>(target),
+            id => Task.FromResult<SourceSchemaView?>(StringComparer.Ordinal.Equals(id, fileId) ? view : null), ct);
+
+    static async Task<VerifiedResult> VerifyCoreAsync(Batch batch, MappingResultRecord record, IMappingResultReader results,
+        Func<Task<ConfirmedTarget?>> readTarget, Func<string, Task<SourceSchemaView?>> getView, CancellationToken ct)
     {
         try
         {
-            var target = await ConfirmedTargetReader.ReadAsync(batch, active, targets, ct);
+            var target = await readTarget();
             if (target is null) return new() { Failure = ResultFailure.TargetMismatch, Detail = "target_document" };
             if (target.DocumentFingerprint != record.TargetFingerprint) return new() { Failure = ResultFailure.TargetMismatch, Detail = "target_fingerprint" };
             var bytes = await results.GetAsync(record.ObjectKey, ct);
@@ -450,8 +473,7 @@ public static class WebResultVerifier
                     return new() { Failure = ResultFailure.TargetMismatch, Detail = "result_target" };
                 if (!root.TryGetProperty("source", out var source) || source.GetProperty("file_id").GetString() is not { } fileId)
                     return new() { Failure = ResultFailure.Invalid };
-                var registry = await sources.GetRegistryAsync(batch.Id, fileId, ct);
-                var (view, _) = registry is null ? (null, "metadata_not_configured") : SourceSchemaEvaluator.Evaluate(batch.Id, fileId, registry);
+                var view = await getView(fileId);
                 if (view is null) return new() { Failure = ResultFailure.SourceUnavailable };
                 if (!Str(source, "revision", view.Revision)) return new() { Failure = ResultFailure.SourceChanged };
                 if (source.TryGetProperty("type_profile_sha256", out var profile) && profile.ValueKind != JsonValueKind.Null &&

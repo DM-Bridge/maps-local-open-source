@@ -84,6 +84,7 @@ public class LocalSourceSchemaReader(LocalWorkerClient worker) : ISourceSchemaRe
 {
     public async Task<SchemaRegistryRecords?> GetRegistryAsync(Guid batchId, string fileId, CancellationToken ct)
     {
+        using var measure = Maps.Api.Endpoints.LocalAiMetrics.MeasureCurrent("source_registry");
         var n = FabricSourceSchemaReader.MaxRows;
         var f = new { f = fileId };
         var mappings = (await Rows($"SELECT file_id, schema_id, schema_hash FROM LH_MAPS_META__schema_registry.file_schema_mapping WHERE file_id = :f LIMIT {n}", f, ct))

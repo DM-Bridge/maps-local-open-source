@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Maps.Api.Endpoints;
 
 namespace Maps.Api.Integrations;
 
@@ -50,6 +51,7 @@ public class LocalWorkerClient(HttpClient http)
 
     public async Task<FabricRunInfo?> GetRunAsync(string pipeline, string runId, CancellationToken ct)
     {
+        using var measure = LocalAiMetrics.MeasureCurrent("worker_status");
         using var res = await http.GetAsync($"pipelines/{pipeline}/runs/{Uri.EscapeDataString(runId)}", ct);
         if (res.StatusCode == HttpStatusCode.NotFound) return new FabricRunInfo("unknown", null, null, null, []);
         if (!res.IsSuccessStatusCode)
@@ -71,6 +73,7 @@ public class LocalWorkerClient(HttpClient http)
 
     public async Task<List<WorkerRow>> QueryAsync(string sql, object? args, CancellationToken ct)
     {
+        using var measure = LocalAiMetrics.MeasureCurrent("worker_sql");
         using var res = await http.PostAsync("query", Json(new { sql, args }), ct);
         var text = await res.Content.ReadAsStringAsync(ct);
         if (!res.IsSuccessStatusCode) throw new HttpRequestException($"worker 조회가 실패했어요. {(int)res.StatusCode} {Trim(text)}");
@@ -79,6 +82,12 @@ public class LocalWorkerClient(HttpClient http)
 
     public async Task<List<WorkerRow>> PostRowsAsync(string path, object body, CancellationToken ct)
     {
+        using var measure = LocalAiMetrics.MeasureCurrent(path switch
+        {
+            "bronze/tables" => "worker_bronze_inventory",
+            "bronze/schemas" => "worker_bronze_schema",
+            _ => "worker_rows",
+        });
         using var res = await http.PostAsync(path, Json(body), ct);
         var text = await res.Content.ReadAsStringAsync(ct);
         if (!res.IsSuccessStatusCode) throw new HttpRequestException($"worker 조회가 실패했어요. {(int)res.StatusCode} {Trim(text)}");
@@ -135,6 +144,27 @@ public class LocalFabricGateway(LocalWorkerClient worker) : IFabricGateway
 
 public class LocalBronzeReader(LocalWorkerClient worker) : IBronzeReader
 {
+    public async Task<IReadOnlyList<string>?> GetPopulatedFileIdsAsync(Guid batchId, IReadOnlyList<string> fileIds, CancellationToken ct)
+    {
+        var present = new List<string>(fileIds.Count);
+        foreach (var fileId in fileIds)
+        {
+            if (!Guid.TryParseExact(fileId, "D", out var id) || id == Guid.Empty || id.ToString("D") != fileId)
+                return null;
+            try
+            {
+                var rows = await worker.QueryAsync($"""
+                    SELECT CASE WHEN __maps_meta_source_file_name IS NULL THEN 0 ELSE 1 END AS found
+                    FROM LH_MAPS_Bronze__dbo.bronze_file_{id:N}
+                    WHERE CAST(__maps_meta_batch_id AS STRING) = :batch LIMIT 1
+                    """, new { batch = batchId.ToString("D") }, ct);
+                if (rows.Count == 1) present.Add(fileId);
+            }
+            catch (HttpRequestException ex) when (WorkerErrors.IsMissingTable(ex)) { }
+        }
+        return present;
+    }
+
     public async Task<IReadOnlyList<BronzeTableSchema>?> GetSelectedSchemasAsync(Guid batchId, IReadOnlyList<string> fileIds, CancellationToken ct)
     {
         var rows = await worker.PostRowsAsync("bronze/schemas", new { file_ids = fileIds }, ct);
