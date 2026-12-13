@@ -183,7 +183,24 @@ class RunRecorder:
               success_count: Optional[int] = None, failure_count: Optional[int] = None,
               error_code: Optional[str] = None, error_detail: Optional[str] = None,
               details: Optional[dict[str, Any]] = None) -> None:
-        row = {
+        self.record_events((stage, event_type, dict(input_count=input_count, success_count=success_count,
+            failure_count=failure_count, error_code=error_code, error_detail=error_detail, details=details)))
+
+    def record_events(self, *events: tuple[str, str, dict[str, Any]]) -> None:
+        """Store adjacent events when no work takes place between them."""
+        rows = [self._event_row(stage, event_type, **fields) for stage, event_type, fields in events]
+        try:
+            frame = self._spark.createDataFrame(rows, schema=EVENT_SCHEMA)
+            _append_or_create(self._spark, frame, config.MAPPING_STAGE_EVENT_TABLE)
+        except Exception as exc:
+            raise errors.WriteError(errors.HISTORY_WRITE_FAILED,
+                                    f"stage event write failed: {type(exc).__name__}") from exc
+
+    def _event_row(self, stage: str, event_type: str, *, input_count: Optional[int] = None,
+                   success_count: Optional[int] = None, failure_count: Optional[int] = None,
+                   error_code: Optional[str] = None, error_detail: Optional[str] = None,
+                   details: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        return {
             "stage_event_id": str(uuid4()),
             "mapping_run_id": self.run["mapping_run_id"],
             "attempt_no": self.run["attempt_no"],
@@ -195,13 +212,6 @@ class RunRecorder:
             "details_json": json.dumps(details, sort_keys=True) if details else None,
             "execution_mode": self.run["execution_mode"],
         }
-        try:
-            frame = self._spark.createDataFrame([{f.name: row.get(f.name) for f in EVENT_SCHEMA.fields}],
-                                                schema=EVENT_SCHEMA)
-            _append_or_create(self._spark, frame, config.MAPPING_STAGE_EVENT_TABLE)
-        except Exception as exc:
-            raise errors.WriteError(errors.HISTORY_WRITE_FAILED,
-                                    f"stage event write failed: {type(exc).__name__}") from exc
 
 
 class GoldLoadRecorder(RunRecorder):
@@ -243,13 +253,15 @@ def merge_into_gold(spark: Any, rows: Any, table: str, pk_columns: tuple[str, ..
         .whenMatchedUpdateAll().whenNotMatchedInsertAll().execute()
 
 
-def insert_missing(spark: Any, frame: Any, table: str, key_columns: tuple[str, ...]) -> None:
+def insert_missing(spark: Any, frame: Any, table: str, key_columns: tuple[str, ...], *,
+                   scope: Optional[dict[str, str]] = None) -> None:
     """Append-only AND repeat-safe: insert rows whose key is not already present; never update or delete.
 
     Used for Quarantine, lineage and row issues, which are keyed by ``mapping_run_id`` (+ Target
     table, record id, ...). A retry is a new attempt with a new run id, so earlier attempts' rows
     are kept. Calling the same stage again with the SAME run id inserts nothing for keys already
     written, so the rows are not duplicated, even after a partial earlier write.
+    When every incoming row shares the same run and Target, pass those constants for Delta file pruning.
 
     Limits: Delta has no unique constraint; this is a MERGE with only a ``WHEN NOT MATCHED INSERT``
     clause. Two concurrent executions of the same run id are serialized only by Delta's optimistic
@@ -262,7 +274,20 @@ def insert_missing(spark: Any, frame: Any, table: str, key_columns: tuple[str, .
         frame.write.format("delta").mode("append").saveAsTable(table)
         return
     condition = " AND ".join(f"target.`{c}` <=> source.`{c}`" for c in key_columns)
-    DeltaTable.forName(spark, table).alias("target").merge(frame.alias("source"), condition)         .whenNotMatchedInsertAll().execute()
+    if scope:
+        condition = F.expr(condition)
+        for key, value in scope.items():
+            condition = condition & F.col(f"target.`{key}`").eqNullSafe(F.lit(value))
+    DeltaTable.forName(spark, table).alias("target").merge(frame.alias("source"), condition) \
+        .whenNotMatchedInsertAll().execute()
+
+
+def count_run_by_target(spark: Any, table: str, mapping_run_id: str) -> dict[str, int]:
+    if not spark.catalog.tableExists(table):
+        return {}
+    rows = (spark.table(table).where(F.col("mapping_run_id") == mapping_run_id)
+            .groupBy("target_table").count().collect())
+    return {row["target_table"]: row["count"] for row in rows}
 
 
 def count_run(spark: Any, table: str, mapping_run_id: str, target_table: str) -> int:

@@ -155,8 +155,10 @@ class Store:
         entry["schema"] = StructType(entry["schema"].fields + [
             StructField(n, TYPES[t], True) for n, t, _ in columns if n.casefold() not in present])
 
-    def insert_missing(self, spark, frame, table, keys):
+    def insert_missing(self, spark, frame, table, keys, *, scope=None):
         rows = [r.asDict(recursive=True) for r in frame.collect()]
+        if any(row[key] != value for row in rows for key, value in (scope or {}).items()):
+            raise AssertionError("write rows do not match their Delta scope")
         self._record("insert_missing", table)
         if table not in self.tables:
             self.create(table, frame.schema)
