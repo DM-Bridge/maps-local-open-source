@@ -919,15 +919,17 @@ public static partial class MappingExecutionEndpoints
             row.ExecutionStatus != "DISPATCH_RESERVED" || row.CompletedAt is not null ||
             claim.ClaimId == Guid.Empty || row.ClaimId is not null) return Conflict("mapping_execution_claim_denied");
         var input = await store.CurrentAsync(row, ct);
-        if (input is null || !MatchesRequest(input.Request(releaseId), claim.Request)) return Conflict(Rejected);
+        if (input is null) return Conflict(Rejected);
+        var pinnedRequest = input.Request(releaseId);
+        if (!MatchesRequest(pinnedRequest, claim.Request)) return Conflict(Rejected);
         row.ClaimId = claim.ClaimId;
         row.ClaimedAt = DateTime.UtcNow;
         row.ExecutionStatus = "RUNNING";
         return await store.SaveAsync(row, ct)
             ? Results.Ok(new
             {
-                dispatchId, request = input.Request(releaseId), input.Silver, row.CustomerId, input.Delivery.TypeProfileSha256,
-                preparation = DeferredPreparation(row) ? new { releaseId, input.Delivery, input.Silver, request = input.Request(releaseId) } : null,
+                dispatchId, request = pinnedRequest, input.Silver, row.CustomerId, input.Delivery.TypeProfileSha256,
+                preparation = DeferredPreparation(row) ? new { releaseId, input.Delivery, input.Silver, request = pinnedRequest } : null,
             }) : Busy();
     }
 
