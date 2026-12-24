@@ -1,3 +1,4 @@
+// 2026-12-21(월) [로컬 worker가 Gold 적재도 시작하고 backend 승인 호출을 쓰도록] gold 작업 시작 · 상태 조회 추가, gold-load 호출 허용
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -14,7 +15,7 @@ public interface IMappingJobs
     Task<string?> ReadStatusAsync(Guid job, CancellationToken ct, bool preparation = false);
 }
 
-internal sealed class LocalMappingJobs(HttpClient http, IConfiguration settings) : IMappingJobs
+internal sealed class LocalMappingJobs(HttpClient http, IConfiguration settings) : IMappingJobs, IGoldLoadJobs
 {
     internal const string Scheme = "LocalMappingWorker";
     internal const string WorkerUrl = "http://worker:8090";
@@ -69,10 +70,25 @@ internal sealed class LocalMappingJobs(HttpClient http, IConfiguration settings)
             ? id.ToString("D") : throw new InvalidOperationException("Invalid local mapping job response.");
     }
 
-    public async Task<string?> ReadStatusAsync(Guid job, CancellationToken ct, bool preparation = false)
+    public async Task<string> StartGoldLoadAsync(Dictionary<string, string> executionRequest, string mappingRunId, Guid dispatchId, CancellationToken ct)
     {
-        if (preparation) return null;
-        using var message = Request(HttpMethod.Get, $"/mapping/runs/{job:D}");
+        using var message = Request(HttpMethod.Post, $"/gold/runs/{dispatchId:D}");
+        message.Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(new { request = executionRequest, mappingRunId }), Encoding.UTF8, "application/json");
+        using var response = await http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+        var job = await response.Content.ReadFromJsonAsync<WorkerJob>(cancellationToken: ct);
+        return job is not null && Guid.TryParseExact(job.RunId, "D", out var id) && id == dispatchId
+            ? id.ToString("D") : throw new InvalidOperationException("Invalid local gold load job response.");
+    }
+
+    public Task<string?> ReadStatusAsync(Guid job, CancellationToken ct, bool preparation = false) =>
+        preparation ? Task.FromResult<string?>(null) : ReadJobAsync("mapping", job, ct);
+
+    public Task<string?> ReadGoldStatusAsync(Guid job, CancellationToken ct) => ReadJobAsync("gold", job, ct);
+
+    async Task<string?> ReadJobAsync(string kind, Guid job, CancellationToken ct)
+    {
+        using var message = Request(HttpMethod.Get, $"/{kind}/runs/{job:D}");
         using var response = await http.SendAsync(message, ct);
         if (!response.IsSuccessStatusCode) return null;
         return (await response.Content.ReadFromJsonAsync<WorkerJob>(cancellationToken: ct))?.Status switch
@@ -91,7 +107,7 @@ internal sealed class LocalMappingWorkerAuth(IOptionsMonitor<AuthenticationSchem
     {
         var supplied = Request.Headers.Authorization.ToString();
         if (!Request.Path.StartsWithSegments("/api/internal/mapping-execution") ||
-            Request.Path.Value?.Contains("/gold-load", StringComparison.OrdinalIgnoreCase) != false || supplied.Length != 71 ||
+            supplied.Length != 71 ||
             !supplied.StartsWith("Bearer ", StringComparison.Ordinal) || LocalMappingJobs.ReadToken(settings) is not { } token ||
             !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(supplied[7..]), Encoding.ASCII.GetBytes(token)))
             return Task.FromResult(AuthenticateResult.NoResult());

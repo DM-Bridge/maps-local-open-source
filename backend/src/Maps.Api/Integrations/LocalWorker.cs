@@ -1,3 +1,4 @@
+// 2026-12-21(월) [CSV 내려받기에서 행 값을 형식 그대로 쓰려고] WorkerRow 값 읽기 추가
 // 2026-12-11(금) [Azure · Fabric 없이 로컬 worker로 파이프라인을 실행하고 결과를 읽으려고] worker HTTP 호출 클라이언트와 게이트웨이 · 결과 조회 구현 추가
 using System.Globalization;
 using System.Net;
@@ -26,6 +27,17 @@ public class WorkerRow(IDictionary<string, JsonElement> values)
         _values.TryGetValue(name, out var v) && v.ValueKind != JsonValueKind.Null
             ? (v.ValueKind == JsonValueKind.Number ? (v.TryGetInt64(out var n) ? n : (long)v.GetDouble()) : long.TryParse(v.GetString(), out var p) ? p : null)
             : null;
+
+    public object? Value(string name) =>
+        !_values.TryGetValue(name, out var v) ? null : v.ValueKind switch
+        {
+            JsonValueKind.Null or JsonValueKind.Undefined => null,
+            JsonValueKind.String => v.GetString(),
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.Number => v.TryGetInt64(out var n) ? (object)n : v.TryGetDecimal(out var d) ? d : v.GetDouble(),
+            _ => v.ToString(),
+        };
 
     public int? I(string name) => L(name) is { } n ? (int)n : null;
 

@@ -1,3 +1,4 @@
+// 2026-12-21(월) [로컬 환경에서도 Gold 적재를 시작하려고] 로컬이면 404로 막던 분기를 없애고 Fabric · 로컬 작업 선택으로 통일
 using System.Security.Claims;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -758,9 +759,8 @@ public static partial class MappingExecutionEndpoints
     static async Task<IResult> StartGoldLoadAsync(Guid batchId, Guid releaseId, MapsDbContext db, IConfiguration settings,
         ExecutionReleaseStore store, IGoldMappingRunResolver resolver, IHttpClientFactory http, CancellationToken ct)
     {
-        if (!string.IsNullOrWhiteSpace(settings["Local:WorkerUrl"])) return Results.NotFound();
         if (!Ready(settings, store)) return Unavailable("mapping_execution_configuration_required");
-        if (FabricMappingJobs.Create(http, settings) is not { GoldConfigured: true } jobs)
+        if (GoldLoadJobs.Select(http, settings) is not { } jobs)
             return Unavailable("gold_load_configuration_required");
         var row = await store.FindAsync(batchId, releaseId, ct);
         if (row is null) return Results.NotFound();
@@ -799,7 +799,7 @@ public static partial class MappingExecutionEndpoints
 
         try
         {
-            var jobId = await jobs.StartGoldLoadAsync(input.Request(releaseId), mappingRunId, ct);
+            var jobId = await jobs.StartGoldLoadAsync(input.Request(releaseId), mappingRunId, dispatchId, ct);
             await store.SetGoldJobAsync(releaseId, dispatchId, jobId, ct);
             return Results.Accepted($"{StatusPath(batchId, releaseId)}/gold-load/{jobId}",
                 new { releaseId, fabricJobId = jobId, status = row.GoldStatus });
@@ -814,7 +814,7 @@ public static partial class MappingExecutionEndpoints
         ExecutionReleaseStore store, IHttpClientFactory http, CancellationToken ct)
     {
         if (!Ready(settings, store)) return Unavailable("mapping_execution_configuration_required");
-        if (FabricMappingJobs.Create(http, settings) is not { GoldConfigured: true } jobs)
+        if (GoldLoadJobs.Select(http, settings) is not { } jobs)
             return Unavailable("gold_load_configuration_required");
         var row = await store.FindAsync(batchId, releaseId, ct);
         if (row is null) return Results.NotFound();

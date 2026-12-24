@@ -1,3 +1,4 @@
+# 2026-12-21(월) [Gold 적재와 CSV 내보내기를 매핑과 같은 방식으로 실행하려고] gold 실행 경로를 mapping과 함께 처리하도록 수정
 # 2026-12-11(금) [웹 백엔드가 Fabric 대신 파이프라인을 실행하고 결과를 읽을 수 있도록] 파일 추가
 from __future__ import annotations
 
@@ -138,20 +139,22 @@ def load_run(run_id: str) -> dict | None:
     return run
 
 
-def start_mapping(job_id: str, payload: dict) -> str:
+def start_mapping(job_id: str, payload: dict, pipeline: str = "mapping") -> str:
     from data_pipeline.mapping_run.mapping_contracts import ExecutionRequest
-    ExecutionRequest.from_mapping(payload)
+    ExecutionRequest.from_mapping(payload["request"] if pipeline == "gold" else payload)
+    if pipeline == "gold" and str(uuid.UUID(payload["mappingRunId"])) != payload["mappingRunId"]:
+        raise ValueError("Invalid mapping run identifier")
     if str(uuid.UUID(job_id)) != job_id or uuid.UUID(job_id).int == 0:
         raise ValueError("Invalid mapping dispatch identifier")
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    job = {"run_id": job_id, "pipeline": "mapping", "requestDigest": digest, "status": "queued", "queuedAt": now()}
+    job = {"run_id": job_id, "pipeline": pipeline, "requestDigest": digest, "status": "queued", "queuedAt": now()}
     with runs_lock:
         path = RUN_DIR / f"{job_id}.json"
         existing = runs.get(job_id)
         if existing is None and path.is_file():
             existing = json.loads(path.read_text(encoding="utf-8"))
         if existing is not None:
-            if existing["pipeline"] != "mapping" or existing.get("requestDigest") != digest:
+            if existing["pipeline"] != pipeline or existing.get("requestDigest") != digest:
                 raise ValueError("Mapping dispatch differs from the saved request")
             return job_id
         save(job)
@@ -169,17 +172,20 @@ def execute_mapping(job: dict, payload: dict, queued_at: float) -> None:
         timings = {"queueMs": round((acquired_at - queued_at) * 1000),
                    "runningStateWriteMs": round((start - acquired_at) * 1000)}
         try:
-            import mapping_runner
+            if job["pipeline"] == "gold":
+                import gold_runner as runner
+            else:
+                import mapping_runner as runner
             imported_at = time.monotonic()
             timings["moduleImportMs"] = round((imported_at - start) * 1000)
             session = spark().newSession()
             spark_ready = time.monotonic()
             timings["sparkSessionMs"] = round((spark_ready - imported_at) * 1000)
-            result = mapping_runner.run(session, payload, job["run_id"], timings)
+            result = runner.run(session, payload, job["run_id"], timings)
             job.update(status="succeeded", result=result)
         except Exception as exc:
             job.update(status="failed", error=getattr(exc, "code", type(exc).__name__))
-            print(f"[MAPPING_RUN] failed: {job['error']}", flush=True)
+            print(f"[{job['pipeline'].upper()}_RUN] failed: {job['error']}", flush=True)
         else:
             job["sparkReadyMs"] = round((spark_ready - start) * 1000)
         finally:
@@ -281,14 +287,14 @@ class Handler(BaseHTTPRequestHandler):
         parts = urlsplit(self.path).path.strip("/").split("/")
         if parts == ["health"]:
             return self.send_json(200, {"status": "ok"})
-        if len(parts) == 3 and parts[:2] == ["mapping", "runs"]:
+        if len(parts) == 3 and parts[0] in ("mapping", "gold") and parts[1] == "runs":
             if not self.mapping_authorized():
                 return self.send_json(403, {"error": "Forbidden"})
             job_id = parts[2]
             if not re.fullmatch(r"[a-f0-9-]{36}", job_id):
                 return self.send_json(404, {"error": "Not found"})
             job = load_run(job_id)
-            if job is not None and job["pipeline"] == "mapping":
+            if job is not None and job["pipeline"] == parts[0]:
                 return self.send_json(200, {"runId": job_id, "status": job["status"]})
             return self.send_json(404, {"error": "Not found"})
         if len(parts) == 4 and parts[0] == "pipelines" and parts[2] == "runs":
@@ -311,12 +317,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         parts = urlsplit(self.path).path.strip("/").split("/")
         try:
-            if len(parts) == 3 and parts[:2] == ["mapping", "runs"]:
+            if len(parts) == 3 and parts[0] in ("mapping", "gold") and parts[1] == "runs":
                 if not self.mapping_authorized():
                     return self.send_json(403, {"error": "Forbidden"})
                 if not 0 < int(self.headers.get("Content-Length") or 0) <= 16384:
                     return self.send_json(400, {"error": "Invalid mapping request"})
-                return self.send_json(202, {"runId": start_mapping(parts[2], self.read_json())})
+                return self.send_json(202, {"runId": start_mapping(parts[2], self.read_json(), parts[0])})
             body = self.read_json()
             if len(parts) == 3 and parts[0] == "pipelines" and parts[2] == "runs" and parts[1] in PIPELINES:
                 return self.send_json(202, {"run_id": start_run(parts[1], body)["run_id"]})

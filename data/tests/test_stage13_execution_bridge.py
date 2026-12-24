@@ -148,6 +148,22 @@ class PipelineContractTests(unittest.TestCase):
                 self.assertEqual((provider._action, provider._identity["mappingRunId"]),
                                  ("gold-load/authorization", DISPATCH))
 
+    # 2026-12-21(월) [로컬 worker가 같은 적재 절차를 쓰는지 확인하려고] 로컬 읽기 객체와 로컬 승인 경로를 쓰는 적재 테스트 추가
+    def test_local_gold_load_reads_the_package_locally_with_the_same_backend_actions(self):
+        claimed = {"dispatchId": DISPATCH, "request": self.payload(), "mappingRunId": DISPATCH, "customerId": CUSTOMER}
+        client, reader = Mock(), Mock()
+        client.call.side_effect = [claimed, None]
+        LOCAL_URI = "file:///data/ai-results/delivery"
+        with patch.object(self.bridge, "GoldLoadPipeline") as loader:
+            loader.return_value.run.return_value = {"status": "GOLD_LOADED"}
+            result = self.bridge.run_authorized_gold_load(
+                None, client, LOCAL_URI, self.payload(), DISPATCH,
+                pipeline_run_id="test-run", local_reader=reader)
+        self.assertEqual([c.args[0] for c in client.call.call_args_list], ["gold-load/claim", "gold-load/completion"])
+        self.assertIs(loader.call_args.kwargs["package_reader"], reader)
+        self.assertEqual(loader.call_args.kwargs["authorization_provider"]._root, LOCAL_URI)
+        self.assertEqual(result["customer_id"], CUSTOMER)
+
     def test_gold_load_rejects_a_claim_for_another_run_and_unidentified_input(self):
         claimed = {"dispatchId": DISPATCH, "request": self.payload(), "mappingRunId": CLAIM, "customerId": CUSTOMER}
         with self.assertRaises(DeliveryError):

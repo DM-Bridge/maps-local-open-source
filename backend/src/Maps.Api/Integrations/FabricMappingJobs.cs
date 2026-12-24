@@ -1,3 +1,4 @@
+// 2026-12-21(월) [Fabric과 로컬 worker가 같은 인터페이스로 Gold 적재를 시작하려고] IGoldLoadJobs 구현 추가
 // 2026-11-26(목) [AI 매핑 다음 단계인 골드 테이블 적재를 Fabric 파이프라인으로 시작하려고] 골드 적재 시작 · 상태 조회와 Fabric:GoldPipelineId 설정 추가
 using System.Net;
 using System.Net.Http.Headers;
@@ -8,7 +9,7 @@ using Azure.Identity;
 
 namespace Maps.Api.Integrations;
 
-public sealed class FabricMappingJobs(HttpClient http, TokenCredential credential, Guid workspace, Guid notebook, Guid pipeline, Guid goldPipeline = default) : IMappingJobs
+public sealed class FabricMappingJobs(HttpClient http, TokenCredential credential, Guid workspace, Guid notebook, Guid pipeline, Guid goldPipeline = default) : IMappingJobs, IGoldLoadJobs
 {
     static readonly Lazy<DefaultAzureCredential> SharedCredential = new(() => new DefaultAzureCredential());
     public bool GoldConfigured => goldPipeline != Guid.Empty;
@@ -91,6 +92,9 @@ public sealed class FabricMappingJobs(HttpClient http, TokenCredential credentia
         ReadJobStatusAsync(preparation ? notebook : pipeline, job, ct);
 
     public Task<string?> ReadGoldStatusAsync(Guid job, CancellationToken ct) => ReadJobStatusAsync(goldPipeline, job, ct);
+
+    Task<string> IGoldLoadJobs.StartGoldLoadAsync(Dictionary<string, string> executionRequest, string mappingRunId, Guid dispatchId, CancellationToken ct) =>
+        StartGoldLoadAsync(executionRequest, mappingRunId, ct);
 
     async Task<string?> ReadJobStatusAsync(Guid item, Guid job, CancellationToken ct)
     {
