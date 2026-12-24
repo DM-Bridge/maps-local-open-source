@@ -1,3 +1,4 @@
+# 2026-12-24(목) [Gold 테이블을 대상 DB로 내보내려고] export 실행 경로 추가
 # 2026-12-21(월) [Gold 적재와 CSV 내보내기를 매핑과 같은 방식으로 실행하려고] gold 실행 경로를 mapping과 함께 처리하도록 수정
 # 2026-12-11(금) [웹 백엔드가 Fabric 대신 파이프라인을 실행하고 결과를 읽을 수 있도록] 파일 추가
 from __future__ import annotations
@@ -141,7 +142,11 @@ def load_run(run_id: str) -> dict | None:
 
 def start_mapping(job_id: str, payload: dict, pipeline: str = "mapping") -> str:
     from data_pipeline.mapping_run.mapping_contracts import ExecutionRequest
-    ExecutionRequest.from_mapping(payload["request"] if pipeline == "gold" else payload)
+    if pipeline == "export":
+        import export_db_runner
+        export_db_runner.validate(payload)
+    else:
+        ExecutionRequest.from_mapping(payload["request"] if pipeline == "gold" else payload)
     if pipeline == "gold" and str(uuid.UUID(payload["mappingRunId"])) != payload["mappingRunId"]:
         raise ValueError("Invalid mapping run identifier")
     if str(uuid.UUID(job_id)) != job_id or uuid.UUID(job_id).int == 0:
@@ -174,6 +179,8 @@ def execute_mapping(job: dict, payload: dict, queued_at: float) -> None:
         try:
             if job["pipeline"] == "gold":
                 import gold_runner as runner
+            elif job["pipeline"] == "export":
+                import export_db_runner as runner
             else:
                 import mapping_runner as runner
             imported_at = time.monotonic()
@@ -287,7 +294,7 @@ class Handler(BaseHTTPRequestHandler):
         parts = urlsplit(self.path).path.strip("/").split("/")
         if parts == ["health"]:
             return self.send_json(200, {"status": "ok"})
-        if len(parts) == 3 and parts[0] in ("mapping", "gold") and parts[1] == "runs":
+        if len(parts) == 3 and parts[0] in ("mapping", "gold", "export") and parts[1] == "runs":
             if not self.mapping_authorized():
                 return self.send_json(403, {"error": "Forbidden"})
             job_id = parts[2]
@@ -317,7 +324,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         parts = urlsplit(self.path).path.strip("/").split("/")
         try:
-            if len(parts) == 3 and parts[0] in ("mapping", "gold") and parts[1] == "runs":
+            if len(parts) == 3 and parts[0] in ("mapping", "gold", "export") and parts[1] == "runs":
                 if not self.mapping_authorized():
                     return self.send_json(403, {"error": "Forbidden"})
                 if not 0 < int(self.headers.get("Content-Length") or 0) <= 16384:
