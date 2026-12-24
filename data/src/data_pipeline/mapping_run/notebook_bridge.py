@@ -84,7 +84,13 @@ def run_gold_load_job(spark, notebookutils, *, request_json: str, mapping_run_id
         raise errors.GateError(errors.REQUEST_INVALID, "mapping_run_id must be a mapping run UUID",
                                stage=config.STAGE_INTAKE)
     client = notebook_client(notebookutils, request.batch_id, request.mapping_release_id)
-    root = os.environ["MAPS_EXECUTION_ONELAKE_ROOT"]
+    return run_authorized_gold_load(spark, client, os.environ["MAPS_EXECUTION_ONELAKE_ROOT"], supplied, mapping_run_id,
+                                    pipeline_run_id=pipeline_run_id)
+
+
+# 2026-12-21(월) [로컬 worker도 같은 claim · 승인 · 완료 절차로 골드를 적재하려고] 노트북 전용 클라이언트 생성과 적재 본문을 분리
+def run_authorized_gold_load(spark, client, root, supplied, mapping_run_id, *, pipeline_run_id, local_reader=None):
+    request = ExecutionRequest.from_mapping(supplied)
     claim_id = str(uuid4())
     claimed = client.call("gold-load/claim", {"claimId": claim_id, "mappingRunId": mapping_run_id,
                                               "request": supplied})
@@ -97,9 +103,11 @@ def run_gold_load_job(spark, notebookutils, *, request_json: str, mapping_run_id
         sql = BackendSqlAuthorizationProvider(
             client, dispatch_id=identity["dispatchId"], claim_id=claim_id, root=root,
             customer_id=claimed["customerId"], check_current=lambda: None,
-            action="gold-load/authorization", extra_identity={"mappingRunId": mapping_run_id})
+            action="gold-load/authorization", extra_identity={"mappingRunId": mapping_run_id},
+            **({"local": True} if local_reader is not None else {}))
         provider = build_authorization_provider("SQL", sql_provider=sql)
-        result = GoldLoadPipeline(spark, authorization_provider=provider).run(
+        result = GoldLoadPipeline(spark, authorization_provider=provider,
+                                  **({"package_reader": local_reader} if local_reader is not None else {})).run(
             supplied, mapping_run_id, pipeline_run_id=pipeline_run_id)
     except Exception as exc:
         code = exc.code if isinstance(exc, errors.MappingError) else "gold_load_unavailable"

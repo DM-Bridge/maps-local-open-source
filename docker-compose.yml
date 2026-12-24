@@ -1,3 +1,4 @@
+# 2026-12-21(월) [Gold 적재 뒤 만든 CSV를 delivery 폴더를 읽기 전용으로 둔 채 저장하려고] worker 전용 exports 볼륨 추가
 # 2026-12-11(금) [Azure · Fabric 없이 웹에서 브론즈부터 실버까지 실행하려고] 메타스토어 DB와 worker 서비스 추가, API에 로컬 연결 설정 추가
 # 2026-12-09(수) [오픈소스 로컬 실행을 docker compose 한 번으로 하려고] SQL Server, API, 화면 구성 추가
 services:
@@ -45,6 +46,7 @@ services:
       - warehouse:/data/warehouse
       - runs:/data/runs
       - ai-results:/data/ai-results:ro
+      - exports:/data/exports
 
   ollama:
     image: ${MAPS_OLLAMA_IMAGE:-ollama/ollama:0.40.22}
@@ -194,6 +196,7 @@ volumes:
   warehouse:
   runs:
   ai-results:
+  exports:
   ai-search-data:
   ollama-models:
   embedding-models:
