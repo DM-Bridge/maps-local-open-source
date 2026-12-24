@@ -1,3 +1,4 @@
+// 2026-12-24(목) [로컬 worker로 대상 DB 내보내기를 시작하려고] 내보내기 작업 시작 · 상태 조회 추가
 // 2026-12-21(월) [로컬 worker가 Gold 적재도 시작하고 backend 승인 호출을 쓰도록] gold 작업 시작 · 상태 조회 추가, gold-load 호출 허용
 using System.Net.Http.Json;
 using System.Security.Claims;
@@ -85,6 +86,21 @@ internal sealed class LocalMappingJobs(HttpClient http, IConfiguration settings)
         preparation ? Task.FromResult<string?>(null) : ReadJobAsync("mapping", job, ct);
 
     public Task<string?> ReadGoldStatusAsync(Guid job, CancellationToken ct) => ReadJobAsync("gold", job, ct);
+
+    public async Task<string> StartExportAsync(Guid targetId, string tableName, string? schemaDdl, string exportedAt, CancellationToken ct)
+    {
+        var job = Guid.NewGuid();
+        using var message = Request(HttpMethod.Post, $"/export/runs/{job:D}");
+        message.Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(new { targetId = targetId.ToString("D"), tableName, schemaDdl, exportedAt }), Encoding.UTF8, "application/json");
+        using var response = await http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+        var started = await response.Content.ReadFromJsonAsync<WorkerJob>(cancellationToken: ct);
+        return started is not null && Guid.TryParseExact(started.RunId, "D", out var id) && id == job
+            ? id.ToString("D") : throw new InvalidOperationException("Invalid local export job response.");
+    }
+
+    public async Task<string?> ReadExportStatusAsync(Guid job, CancellationToken ct) =>
+        await ReadJobAsync("export", job, ct) switch { "Completed" => "Completed", "Failed" => "Failed", null => null, _ => "InProgress" };
 
     async Task<string?> ReadJobAsync(string kind, Guid job, CancellationToken ct)
     {

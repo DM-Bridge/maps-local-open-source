@@ -1,3 +1,4 @@
+// 2026-12-24(목) [Fabric 없이 대상 DB로 내보내려고] 로컬 내보내기 실행기 등록 추가
 // 2026-12-21(월) [Fabric 없이 Gold 적재 결과와 CSV를 쓰려고] 로컬 Gold 읽기 구현 등록 추가
 // 2026-12-11(금) [Azure · Fabric 없이 로컬 worker로 동작하게 하려고] Local:WorkerUrl 설정이 있으면 업로드 · 게이트웨이 · 결과 조회를 로컬 구현으로 바꾸는 등록 함수와 업로드 받는 주소 추가
 using System.Security.Cryptography;
@@ -133,6 +134,7 @@ public static class LocalWorkerServices
         services.AddScoped<IGoldMappingRunResolver, LocalGoldMappingRunResolver>();
         services.AddScoped<IGoldResultReader, LocalGoldResultReader>();
         services.AddScoped<IGoldTableReader, LocalGoldTableReader>();
+        services.AddScoped(sp => LocalExportRunner.Select(sp.GetRequiredService<IHttpClientFactory>(), cfg));
 
         var key = cfg["Local:UploadSigningKey"];
         var signingKey = string.IsNullOrWhiteSpace(key) ? RandomNumberGenerator.GetBytes(32) : System.Text.Encoding.UTF8.GetBytes(key);

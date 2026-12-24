@@ -24,6 +24,12 @@ public class LocalGoldJobsTests : IClassFixture<LocalGoldJobsTests.Factory>
         ["Local:WorkerUrl"] = "http://worker:8090", ["Local:AiResultsRoot"] = Root,
     };
 
+    static LocalGoldJobsTests()
+    {
+        Directory.CreateDirectory(Root);
+        File.WriteAllText(Path.Combine(Root, "mapping-worker-token"), Token);
+    }
+
     sealed class Recorder(string reply) : HttpMessageHandler
     {
         public HttpRequestMessage? Request;
@@ -86,6 +92,53 @@ public class LocalGoldJobsTests : IClassFixture<LocalGoldJobsTests.Factory>
         Assert.IsType<LocalMappingJobs>(GoldLoadJobs.Select(factory, Config(Local)));
         Assert.Null(GoldLoadJobs.Select(factory, Config(new(Local) { ["MappingExecution:LocalEnabled"] = "false" })));
         Assert.Null(GoldLoadJobs.Select(factory, Config([])));
+    }
+
+    // 2026-12-24(목) [대상 DB 내보내기를 worker로 보내는지 확인하려고] 내보내기 시작 · 상태 · 선택 시험 추가
+    [Fact]
+    public async Task Export_is_posted_to_the_worker_export_route_with_the_target_table_and_schema()
+    {
+        var target = Guid.NewGuid();
+        var handler = new Recorder("""{"runId":"__JOB__"}""");
+        var runner = new LocalExportRunner(new LocalMappingJobs(new HttpClient(new Echo(handler)) { BaseAddress = new Uri("http://worker:8090") }, Config(Local)));
+        var job = await runner.StartAsync(target, "customer", "CREATE TABLE customer (id int)", "2026-12-24 22:00:00", default);
+        Assert.Equal($"/export/runs/{job}", handler.Request!.RequestUri!.AbsolutePath);
+        Assert.Equal(new AuthenticationHeaderValue("Bearer", Token), handler.Request.Headers.Authorization);
+        using var body = JsonDocument.Parse(handler.Body!);
+        Assert.Equal(target.ToString("D"), body.RootElement.GetProperty("targetId").GetString());
+        Assert.Equal(("customer", "2026-12-24 22:00:00"), (body.RootElement.GetProperty("tableName").GetString(), body.RootElement.GetProperty("exportedAt").GetString()));
+    }
+
+    sealed class Echo(Recorder inner) : DelegatingHandler(inner)
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var id = request.RequestUri!.AbsolutePath.Split('/')[^1];
+            var response = await base.SendAsync(request, ct);
+            response.Content = new StringContent($$"""{"runId":"{{id}}"}""", Encoding.UTF8, "application/json");
+            return response;
+        }
+    }
+
+    [Theory]
+    [InlineData("queued", "InProgress")]
+    [InlineData("running", "InProgress")]
+    [InlineData("succeeded", "Completed")]
+    [InlineData("failed", "Failed")]
+    public async Task Export_status_maps_worker_states_to_the_ones_the_export_page_settles_on(string worker, string expected)
+    {
+        var handler = new Recorder($$"""{"runId":"{{Guid.NewGuid():D}}","status":"{{worker}}"}""");
+        var runner = new LocalExportRunner(new LocalMappingJobs(new HttpClient(handler) { BaseAddress = new Uri("http://worker:8090") }, Config(Local)));
+        Assert.Equal(expected, await runner.ReadStatusAsync(Guid.NewGuid(), Guid.NewGuid().ToString("D"), default));
+        Assert.StartsWith("/export/runs/", handler.Request!.RequestUri!.AbsolutePath);
+        Assert.Null(await runner.ReadStatusAsync(Guid.NewGuid(), "not-a-guid", default));
+    }
+
+    [Fact]
+    public void Export_is_configured_only_when_the_local_worker_is_enabled()
+    {
+        Assert.True(LocalExportRunner.Select(new FakeFactory(), Config(Local)).Configured);
+        Assert.False(LocalExportRunner.Select(new FakeFactory(), Config([])).Configured);
     }
 
     sealed class FakeFactory : IHttpClientFactory

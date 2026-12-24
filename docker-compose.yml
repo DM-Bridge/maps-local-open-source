@@ -1,3 +1,4 @@
+# 2026-12-24(목) [Gold 테이블을 대상 PostgreSQL로 내보내려고] export-db 서비스와 worker의 MAPS_EXPORT_TARGETS 추가
 # 2026-12-21(월) [Gold 적재 뒤 만든 CSV를 delivery 폴더를 읽기 전용으로 둔 채 저장하려고] worker 전용 exports 볼륨 추가
 # 2026-12-11(금) [Azure · Fabric 없이 웹에서 브론즈부터 실버까지 실행하려고] 메타스토어 DB와 worker 서비스 추가, API에 로컬 연결 설정 추가
 # 2026-12-09(수) [오픈소스 로컬 실행을 docker compose 한 번으로 하려고] SQL Server, API, 화면 구성 추가
@@ -24,6 +25,19 @@ services:
       - metastore-data:/var/lib/postgresql/data
       - ./worker/metastore/init-hive-schema.sql:/docker-entrypoint-initdb.d/01-hive-schema.sql:ro
 
+  export-db:
+    image: postgres:16
+    profiles: [export-db]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: maps_export
+      POSTGRES_USER: maps_export
+      POSTGRES_PASSWORD: ${EXPORT_DB_PASSWORD:?.env 파일에 EXPORT_DB_PASSWORD를 넣어 주세요}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - export-db-data:/var/lib/postgresql/data
+
   worker:
     build: ./worker
     depends_on:
@@ -39,6 +53,7 @@ services:
       MAPS_METASTORE_PASSWORD: ${METASTORE_DB_PASSWORD}
       MAPS_QUERY_DRIVER_MEMORY: ${MAPS_QUERY_DRIVER_MEMORY:-512m}
       MAPS_LOCAL_MAPPING_ENABLED: ${MAPS_LOCAL_MAPPING_ENABLED:-true}
+      MAPS_EXPORT_TARGETS: ${MAPS_EXPORT_TARGETS:-}
       PYTHONPATH: /app/data/src
     volumes:
       - ./data:/app/data:ro
@@ -197,6 +212,7 @@ volumes:
   runs:
   ai-results:
   exports:
+  export-db-data:
   ai-search-data:
   ollama-models:
   embedding-models:
