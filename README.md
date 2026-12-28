@@ -1,15 +1,21 @@
 <h1 align="center">MAPS</h1>
 
 <p align="center">
+  <img alt="React" src="https://img.shields.io/badge/React-087EA4?style=for-the-badge&amp;logo=react&amp;logoColor=white">
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&amp;logo=typescript&amp;logoColor=white">
+  <img alt=".NET" src="https://img.shields.io/badge/.NET-512BD4?style=for-the-badge&amp;logo=dotnet&amp;logoColor=white">
+  <img alt="Python" src="https://img.shields.io/badge/Python-3776AB?style=for-the-badge&amp;logo=python&amp;logoColor=white">
+  <img alt="Apache Spark" src="https://img.shields.io/badge/Apache%20Spark-E25A1C?style=for-the-badge&amp;logo=apachespark&amp;logoColor=white">
+  <img alt="Delta Lake" src="https://img.shields.io/badge/Delta%20Lake-0084A8?style=for-the-badge">
+  <img alt="Docker" src="https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&amp;logo=docker&amp;logoColor=white">
+</p>
+
+<p align="center">
   <strong>AI-assisted data standardization and migration platform</strong>
 </p>
 
 <p align="center">
   서로 다른 데이터의 구조를 이해하고, 품질을 검증하며, 하나의 표준으로 연결합니다.
-</p>
-
-<p align="center">
-  <code>React</code> · <code>.NET</code> · <code>Python</code> · <code>Apache Spark</code> · <code>Delta Lake</code> · <code>Docker</code>
 </p>
 
 <p align="center">
